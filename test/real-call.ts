@@ -16,6 +16,7 @@ if (!apiUrl || !token) {
 }
 
 const NEED = {
+  owner_attestation: true,
   gap_summary: "[TEST ConnexAgents] GET /orders?since=2026-10-01 renvoie 401 après l'échange OAuth2 ; le jeton rafraîchi semble perdre la portée orders:read.",
   acceptance_criteria: ['GET /orders?since=… renvoie 200', 'le jeton se rafraîchit sans intervention', 'aucune clé transmise en clair'],
   deadline: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),

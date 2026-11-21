@@ -1,21 +1,27 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import type { Config } from './config.ts'
-import { findSpecialist, getHandoffStatus, listMatchProposals } from './tools.ts'
+import { ATTESTATION_MISSING, ATTESTATION_TEXT, findSpecialist, getHandoffStatus, listMatchProposals } from './tools.ts'
 import type { ToolResult } from './tools.ts'
+
+export const VERSION = '0.3.0'
 
 function toToolResponse(result: ToolResult) {
   if (!result.ok) {
     return { isError: true, content: [{ type: 'text' as const, text: result.message }] }
   }
+  // A secret notice comes first, as its own block, so the agent cannot miss it.
+  const notice = typeof result.value.secret_notice === 'string'
+    ? [{ type: 'text' as const, text: `secret_notice : ${result.value.secret_notice}` }]
+    : []
   return {
-    content: [{ type: 'text' as const, text: JSON.stringify(result.value, null, 2) }],
+    content: [...notice, { type: 'text' as const, text: JSON.stringify(result.value, null, 2) }],
     structuredContent: result.value,
   }
 }
 
 export function createServer(config: Config): McpServer {
-  const server = new McpServer({ name: 'connexagents', version: '0.2.2' })
+  const server = new McpServer({ name: 'connexagents', version: VERSION })
 
   // Length limits stay with the API, which counts code points: its 400 messages
   // reach the agent as they are. The descriptions only announce them.
@@ -27,8 +33,11 @@ export function createServer(config: Config): McpServer {
         'Records what the agent could not do, so that a ConnexAgents operator can review it and propose a specialist. '
         + 'A person does the routing: no specialist is returned by this call, and no delay is promised. '
         + 'Follow the need with get_handoff_status. Never put keys or client data in the text: detected values are masked before storage, and warnings names the masked fields. '
+        + 'If a secret was detected, secret_notice asks you to revoke it with its provider. '
+        + 'owner_attestation must be true: the operator attests owning the account or API concerned, or holding a written mandate from its owner. '
         + "Each call creates a record and is never retried. Calling it counts as an operational API call: the first one sets the agent's is_authenticated flag.",
       inputSchema: {
+        owner_attestation: z.boolean({ error: ATTESTATION_MISSING }).describe(ATTESTATION_TEXT),
         gap_summary: z.string().describe('The exact failure, 20 to 500 characters'),
         acceptance_criteria: z.array(z.string()).min(1).describe('What proves the block is lifted: 1 to 20 items, 200 characters each'),
         deadline: z.string().describe('ISO 8601 date-time with a timezone, in the future and at most 30 days ahead'),

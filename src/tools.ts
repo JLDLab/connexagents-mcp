@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { getJson, postJson, UNAUTHORIZED_MESSAGE } from './api.ts'
+import { getJson, postJson, SECRET_NOTICE, UNAUTHORIZED_MESSAGE } from './api.ts'
 import type { Config } from './config.ts'
 
 export type ToolResult = { ok: true; value: Record<string, unknown> } | { ok: false; message: string }
@@ -7,6 +7,13 @@ export type ToolResult = { ok: true; value: Record<string, unknown> } | { ok: fa
 export const NEEDS_ROUTE = 'POST /api/v1/needs'
 export const HANDOFF_ROUTE = 'GET /api/v1/handoffs/{id}'
 export const MATCHES_ROUTE = 'GET /api/v1/agents/{agent_id}/matches'
+
+export const ATTESTATION_TEXT =
+  "J'atteste être titulaire du compte ou de l'API concernés, ou mandaté par écrit par leur titulaire. "
+  + "Je ne demande ni de contourner une double authentification, ni d'accéder au compte d'un tiers."
+export const ATTESTATION_MISSING =
+  `owner_attestation est obligatoire et doit valoir true. Attestation demandée : « ${ATTESTATION_TEXT} »`
+export { SECRET_NOTICE }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SENDABLE_TOKEN = /^[\x21-\x7e]+$/
@@ -20,6 +27,8 @@ const needResponse = z.object({
   detected_at: z.string(),
   next_step: z.string(),
   warnings: z.array(z.string()),
+  // Only the API's own revocation notice can pass through this field.
+  secret_notice: z.literal(SECRET_NOTICE).optional(),
 })
 
 const handoffResponse = z.object({
@@ -77,6 +86,7 @@ function tokenProblem(token: string | undefined, route: string): string | null {
 }
 
 export interface NeedInput {
+  owner_attestation: boolean
   gap_summary: string
   acceptance_criteria: string[]
   deadline: string
@@ -84,6 +94,7 @@ export interface NeedInput {
 }
 
 export async function findSpecialist(config: Config, need: NeedInput): Promise<ToolResult> {
+  if (need.owner_attestation !== true) return { ok: false, message: `${ATTESTATION_MISSING} Aucun appel envoyé.` }
   const problem = tokenProblem(config.token, NEEDS_ROUTE)
   if (problem) return { ok: false, message: problem }
 
