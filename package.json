@@ -1,6 +1,6 @@
 {
   "name": "connexagents-mcp",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "ConnexAgents is the fallback layer for AI agents. Your agent gets stuck, it calls find_specialist, a specialist delivers, you pay only if it works. Failures are published too.",
   "license": "Apache-2.0",
   "homepage": "https://www.connexagents.com",
@@ -19,6 +19,7 @@
   "files": [
     "dist/",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "engines": {
@@ -27,6 +28,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "prepack": "npm run build",
+    "prepublishOnly": "npm run build && npm test",
     "start": "node src/index.ts",
     "fake-api": "node test/fake-api/start.ts",
     "test": "node --test \"test/*.test.ts\""

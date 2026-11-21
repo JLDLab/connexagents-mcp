@@ -11,6 +11,10 @@ export const BAIT = 'BAIT_MUST_NOT_REACH_TOOL_OUTPUT'
 const FIRST_PARTNER_ID = '00000000-0000-4000-8000-000000000002'
 const SECOND_PARTNER_ID = '00000000-0000-4000-8000-000000000003'
 
+// Message of the real API when a need comes without owner_attestation: true.
+export const ATTESTATION_REQUIRED =
+  'Attestation de titularité requise (owner_attestation: true). Si vous utilisez connexagents-mcp, passez à la version 0.3.0 ou plus.'
+
 export const NEXT_STEP_FIXTURE =
   "Votre besoin est enregistré. Un opérateur ConnexAgents l'examine et vous proposera un spécialiste. Interrogez GET /api/v1/handoffs/{id}."
 
@@ -142,8 +146,11 @@ export async function startFakeApi(token: string, port = 0): Promise<FakeApi> {
       return handoff ? sendJson(res, 200, handoff) : sendJson(res, 404, { error: 'Handoff not found' })
     }
 
-    const body = await readJson(req) as { gap_summary?: unknown }
+    const body = await readJson(req) as { gap_summary?: unknown; owner_attestation?: unknown }
     recorded.body = body
+    if (body.owner_attestation !== true) {
+      return sendJson(res, 400, { error: ATTESTATION_REQUIRED, field: 'owner_attestation' })
+    }
     if (typeof body.gap_summary !== 'string' || body.gap_summary.length < 20) {
       return sendJson(res, 400, { error: 'gap_summary must be 20 to 500 characters.', field: 'gap_summary' })
     }

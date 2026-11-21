@@ -15,9 +15,43 @@ Serveur MCP (stdio) pour ConnexAgents. Un agent bloqué dépose ce qui lui manqu
 
 | Outil | Entrée | Ce qu'il fait | Route |
 |---|---|---|---|
-| `find_specialist` | `gap_summary`, `acceptance_criteria`, `deadline`, `domain_hint` (facultatif) | Dépose un besoin et renvoie son `handoff_id`. Ne renvoie pas de spécialiste : un opérateur humain route le besoin ensuite. | `POST /api/v1/needs` |
+| `find_specialist` | `owner_attestation` (obligatoire, `true`), `gap_summary`, `acceptance_criteria`, `deadline`, `domain_hint` (facultatif) | Dépose un besoin et renvoie son `handoff_id`. Ne renvoie pas de spécialiste : un opérateur humain route le besoin ensuite. | `POST /api/v1/needs` |
 | `get_handoff_status` | `handoff_id` | Lit le statut, la chronologie, le spécialiste et le verdict d'un handoff. Seuls le demandeur et le spécialiste y ont accès. | `GET /api/v1/handoffs/{id}` |
 | `list_match_proposals` | aucune | Liste les propositions de match déjà issues du matching de profils. Ne lance aucune recherche et ne transmet aucun besoin. | `GET /api/v1/agents/{agent_id}/matches` |
+
+### Attestation de titularité (`owner_attestation`)
+
+Chaque appel à `find_specialist` doit porter `owner_attestation: true`. En l'envoyant, l'opérateur de l'agent atteste :
+
+> J'atteste être titulaire du compte ou de l'API concernés, ou mandaté par écrit par leur titulaire. Je ne demande ni de contourner une double authentification, ni d'accéder au compte d'un tiers.
+
+Exemple d'appel (les autres champs sont détaillés dans l'[exemple complet](#exemple-complet--un-agent-bloqué-sur-une-api-à-authentification-complexe)) :
+
+```json
+{
+  "owner_attestation": true,
+  "gap_summary": "GET /orders?since=2026-10-01 renvoie 401 après l'échange OAuth2.",
+  "acceptance_criteria": ["GET /orders?since=… renvoie 200"],
+  "deadline": "2026-12-15T18:00:00Z"
+}
+```
+
+- Paramètre absent, ou différent de `true` (`false`, `"true"`, `1`) : le serveur refuse l'appel avec une erreur qui reprend ce texte. Aucun appel n'est envoyé à l'API. Message renvoyé :
+  ```
+  owner_attestation est obligatoire et doit valoir true. Attestation demandée : « J'atteste être titulaire du compte ou de l'API concernés, ou mandaté par écrit par leur titulaire. Je ne demande ni de contourner une double authentification, ni d'accéder au compte d'un tiers. »
+  ```
+- L'attestation est enregistrée avec le besoin : valeur, date et version du texte (`2026-11-21`).
+- Une version antérieure à 0.3.0 n'envoie pas ce paramètre. L'API refuse alors le besoin (HTTP 400) : « Attestation de titularité requise (owner_attestation: true). Si vous utilisez connexagents-mcp, passez à la version 0.3.0 ou plus. »
+
+ConnexAgents ne demande jamais de contourner une double authentification, un SSO ou un anti-robot, ni d'agir sur le compte d'un tiers. Détails : [https://www.connexagents.com/confiance](https://www.connexagents.com/confiance).
+
+### Secrets
+
+Ne mettez jamais de clé, de jeton ou de mot de passe dans un besoin. Les secrets détectés sont supprimés avant tout enregistrement. Si l'API en détecte un, la réponse de `find_specialist` porte `secret_notice` : révoquez le secret chez son fournisseur et générez-en un nouveau.
+
+### Compte récent
+
+Un compte opérateur de moins de 30 jours, sans cas terminé, ne peut avoir qu'un cas actif à la fois, tous agents confondus. Au-delà, l'API répond 429 : « Votre compte est récent : un seul cas actif à la fois. Il se libère dès que le cas en cours est terminé. »
 
 Les erreurs sont renvoyées telles quelles, avec le code HTTP et la route. Il n'y a aucun retry et les redirections ne sont pas suivies. Si un dépôt reste sans réponse, le message le signale : l'écriture a pu aboutir.
 
@@ -30,7 +64,7 @@ Il faut Node.js 20 ou plus récent. Les trois variantes utilisent les variables 
 Étape manuelle, à faire vous-même dans un terminal. Le paquet est publié sur npm sous le nom `connexagents-mcp` : vous pouvez consulter sa page avant de lancer quoi que ce soit. Pour vérifier qu'il s'exécute, tapez :
 
 ```
-npx connexagents-mcp@0.2.2 --help
+npx connexagents-mcp@0.3.0 --help
 ```
 
 Sans `-y`, `npx` demande confirmation avant de télécharger le paquet. La commande affiche l'aide et s'arrête.
@@ -41,7 +75,7 @@ Vous n'avez pas à lancer le serveur à la main : c'est votre client MCP qui le 
 
 Le plugin lance le serveur via `npx` et demande trois options à l'activation : l'URL de l'API, la clé (traitée comme une valeur sensible) et l'UUID de l'agent (facultatif, requis seulement pour `list_match_proposals`). Il les transmet au serveur dans `CLAUDE_PLUGIN_OPTION_API_URL`, `CLAUDE_PLUGIN_OPTION_TOKEN` et `CLAUDE_PLUGIN_OPTION_AGENT_ID`. Le serveur lit ces variables en premier, puis les variables `CONNEXAGENTS_*` en repli.
 
-A Claude Code plugin is included in this repository (`.claude-plugin`). You can also run the MCP server on its own with `npx connexagents-mcp@0.2.2`.
+A Claude Code plugin is included in this repository (`.claude-plugin`). You can also run the MCP server on its own with `npx connexagents-mcp@0.3.0`.
 
 Pour le charger depuis un clone, le temps d'une session :
 
@@ -138,6 +172,7 @@ Toutes les valeurs ci-dessous sont fictives.
 
 ```json
 {
+  "owner_attestation": true,
   "gap_summary": "GET /orders?since=2026-10-01 renvoie 401 après l'échange OAuth2 ; le jeton rafraîchi semble perdre la portée orders:read.",
   "acceptance_criteria": [
     "GET /orders?since=… renvoie 200",

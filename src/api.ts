@@ -2,6 +2,12 @@ export type ApiResult = { ok: true; data: unknown } | { ok: false; message: stri
 
 export const UNAUTHORIZED_MESSAGE = 'token opérateur manquant ou invalide'
 
+// secret_notice is sent by the API when it removed a secret from a need.
+// Its text is relayed as it is, whatever it says, as long as it is non-empty text.
+export function noticeText(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value : null
+}
+
 interface ApiRequest {
   url: string
   // Route template, with no identifier in it.
@@ -16,6 +22,15 @@ const MAX_DETAIL_CHARS = 200
 
 // A write that got no answer may still have been applied: the caller must know.
 const UNKNOWN_WRITE_OUTCOME = " L'écriture a pu aboutir : vérifiez avant de relancer."
+
+function secretNoticeOf(body: string): string {
+  try {
+    const notice = noticeText((JSON.parse(body) as { secret_notice?: unknown } | null)?.secret_notice)
+    return notice === null ? '' : ` ${notice}`
+  } catch {
+    return ''
+  }
+}
 
 function apiErrorDetail(body: string, token: string | undefined): string {
   let parsed: unknown
@@ -71,7 +86,7 @@ async function send(
     return { ok: false, message: `${UNAUTHORIZED_MESSAGE} (HTTP 401 sur ${route}).` }
   }
   if (response.status < 200 || response.status >= 300) {
-    return { ok: false, message: `Erreur API : HTTP ${response.status} sur ${route}${apiErrorDetail(body, token)}.` }
+    return { ok: false, message: `Erreur API : HTTP ${response.status} sur ${route}${apiErrorDetail(body, token)}.${secretNoticeOf(body)}` }
   }
   try {
     return { ok: true, data: JSON.parse(body) }
