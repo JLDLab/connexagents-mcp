@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { getJson, postJson, SECRET_NOTICE, UNAUTHORIZED_MESSAGE } from './api.ts'
+import { getJson, noticeText, postJson, UNAUTHORIZED_MESSAGE } from './api.ts'
 import type { Config } from './config.ts'
 
 export type ToolResult = { ok: true; value: Record<string, unknown> } | { ok: false; message: string }
@@ -13,7 +13,6 @@ export const ATTESTATION_TEXT =
   + "Je ne demande ni de contourner une double authentification, ni d'accéder au compte d'un tiers."
 export const ATTESTATION_MISSING =
   `owner_attestation est obligatoire et doit valoir true. Attestation demandée : « ${ATTESTATION_TEXT} »`
-export { SECRET_NOTICE }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SENDABLE_TOKEN = /^[\x21-\x7e]+$/
@@ -27,8 +26,8 @@ const needResponse = z.object({
   detected_at: z.string(),
   next_step: z.string(),
   warnings: z.array(z.string()),
-  // Only the API's own revocation notice can pass through this field.
-  secret_notice: z.literal(SECRET_NOTICE).optional(),
+  // Never a reason to fail a 201: kept only when it is non-empty text (see findSpecialist).
+  secret_notice: z.unknown().optional(),
 })
 
 const handoffResponse = z.object({
@@ -106,7 +105,9 @@ export async function findSpecialist(config: Config, need: NeedInput): Promise<T
 
   const parsed = needResponse.safeParse(result.data)
   if (!parsed.success) return unexpectedShape(NEEDS_ROUTE)
-  return { ok: true, value: parsed.data }
+  const { secret_notice, ...record } = parsed.data
+  const notice = noticeText(secret_notice)
+  return { ok: true, value: notice === null ? record : { ...record, secret_notice: notice } }
 }
 
 export async function getHandoffStatus(config: Config, handoffId: string): Promise<ToolResult> {

@@ -2,11 +2,11 @@ export type ApiResult = { ok: true; data: unknown } | { ok: false; message: stri
 
 export const UNAUTHORIZED_MESSAGE = 'token opérateur manquant ou invalide'
 
-// Sent by the API when it removed a secret from a need. Relayed only when the
-// body carries exactly this text.
-export const SECRET_NOTICE =
-  "Un secret a été détecté dans votre demande. Il a été supprimé avant tout enregistrement et n'a été transmis à personne. "
-  + 'Par prudence, révoquez-le chez votre fournisseur et générez-en un nouveau.'
+// secret_notice is sent by the API when it removed a secret from a need.
+// Its text is relayed as it is, whatever it says, as long as it is non-empty text.
+export function noticeText(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value : null
+}
 
 interface ApiRequest {
   url: string
@@ -25,7 +25,8 @@ const UNKNOWN_WRITE_OUTCOME = " L'écriture a pu aboutir : vérifiez avant de re
 
 function secretNoticeOf(body: string): string {
   try {
-    return (JSON.parse(body) as { secret_notice?: unknown } | null)?.secret_notice === SECRET_NOTICE ? ` ${SECRET_NOTICE}` : ''
+    const notice = noticeText((JSON.parse(body) as { secret_notice?: unknown } | null)?.secret_notice)
+    return notice === null ? '' : ` ${notice}`
   } catch {
     return ''
   }

@@ -9,9 +9,15 @@
 
 ### Ajouts
 
-- `secret_notice` : quand l'API signale avoir supprimé un secret d'un besoin, la notice est transmise telle quelle à l'agent, en premier bloc de la réponse et dans `structuredContent`. Sur une erreur API (400, 429…), elle est ajoutée à la fin du message d'erreur.
+- `secret_notice` : quand l'API signale avoir supprimé un secret d'un besoin, son texte, quel qu'il soit, est transmis tel quel à l'agent, en premier bloc de la réponse et dans `structuredContent`. Une réponse 201 reste un succès dans tous les cas. Sur une erreur API (400, 429…), le texte est ajouté à la fin du message d'erreur.
 - README : sections « Attestation de titularité », « Secrets » et « Compte récent ».
 
+### Vérification
+
+- Vérifié contre le faux serveur, appel réel à faire avec le premier agent enregistré.
+
 ### Divers
+
+- `CHANGELOG.md` est inclus dans le paquet npm. Le script `prepublishOnly` compile et lance les tests avant chaque `npm publish`.
 
 - Version 0.3.0 dans `package.json`, `package-lock.json`, `server.json`, `.claude-plugin/plugin.json`, `.mcp.json` (lanceur du plugin) et le serveur MCP.

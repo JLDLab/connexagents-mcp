@@ -19,6 +19,7 @@
   "files": [
     "dist/",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "engines": {
@@ -27,6 +28,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "prepack": "npm run build",
+    "prepublishOnly": "npm run build && npm test",
     "start": "node src/index.ts",
     "fake-api": "node test/fake-api/start.ts",
     "test": "node --test \"test/*.test.ts\""
