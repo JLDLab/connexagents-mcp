@@ -8,7 +8,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { ConfigError, DEFAULT_API_URL, loadConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
 import { createServer, VERSION } from '../src/server.ts'
-import { ATTESTATION_TEXT, COST_NOTICE, NEED_ATTEMPTS, TRIGGER_TEXT_EN } from '../src/tools.ts'
+import { ATTESTATION_TEXT, COST_NOTICE, NEED_ATTEMPTS, TRIGGER_TEXT_EN, WAIT_DEFAULT_SECONDS } from '../src/tools.ts'
 import {
   ATTESTATION_REQUIRED,
   BAIT,
@@ -98,7 +98,7 @@ describe('connexagents-mcp', () => {
       await client.connect(transport)
       try {
         const { tools } = await client.listTools()
-        assert.deepEqual(tools.map((tool) => tool.name).sort(), ['find_specialist', 'get_handoff_record', 'get_handoff_status', 'list_match_proposals'])
+        assert.deepEqual(tools.map((tool) => tool.name).sort(), ['find_specialist', 'get_handoff_record', 'get_handoff_status', 'list_match_proposals', 'wait_for_status'])
 
         const need = await client.callTool({ name: 'find_specialist', arguments: NEED }) as ToolResponse
         assert.equal(need.isError, undefined)
@@ -550,6 +550,124 @@ describe('connexagents-mcp', () => {
     })
   })
 
+  describe('wait_for_status', () => {
+    // In these tests one second lasts 10 ms: 10 s minimum → 100 ms, 60 s → 600 ms.
+    const UNIT = 10
+    const WAITING = { ...CONCLUDED_HANDOFF_FIXTURE, handoff_id: PENDING_HANDOFF_ID, status: 'pending', specialist: null, verdict: null, record_url: null, status_changed_at: null }
+
+    // Serves the handoff route with one body per read (the last one repeats), and notes when each read arrived.
+    function serveReads(bodies: unknown[]): number[] {
+      const times: number[] = []
+      api.setOverride((req, res) => {
+        times.push(Date.now())
+        const body = bodies[Math.min(times.length, bodies.length) - 1]
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify(body))
+      })
+      return times
+    }
+
+    const gaps = (times: number[]) => times.slice(1).map((time, i) => time - times[i])
+
+    it('statut qui change : rend la main à ce moment, lectures espacées selon retry_after_seconds', async () => {
+      const times = serveReads([
+        { ...WAITING, retry_after_seconds: 30 },
+        { ...WAITING, retry_after_seconds: 30 },
+        { ...WAITING, status: 'routed', status_changed_at: '2026-11-26T10:00:00.000Z', retry_after_seconds: 30 },
+      ])
+      const response = await callWith({ pollUnitMs: UNIT }, api, 'wait_for_status', { handoff_id: PENDING_HANDOFF_ID, timeout_seconds: 120 })
+      assert.equal(response.isError, undefined)
+      const out = response.structuredContent
+      assert.equal(out?.outcome, 'status_changed')
+      assert.equal(out?.previous_status, 'pending')
+      assert.equal(out?.handoff.status, 'routed')
+      assert.equal(out?.reads, 3)
+      assert.equal(times.length, 3)
+      for (const gap of gaps(times)) assert.ok(gap >= 30 * UNIT - 5, `écart ${gap} ms`)
+      assert.ok(api.requests.every((req) => req.path === `/api/v1/handoffs/${PENDING_HANDOFF_ID}`))
+    })
+
+    it('jamais moins de 10 s entre deux lectures, même si retry_after_seconds est plus court', async () => {
+      const times = serveReads([{ ...WAITING, retry_after_seconds: 1 }])
+      const response = await callWith({ pollUnitMs: UNIT }, api, 'wait_for_status', { handoff_id: PENDING_HANDOFF_ID, timeout_seconds: 45 })
+      assert.equal(response.structuredContent?.outcome, 'timeout')
+      // 0, 10, 20, 30 (and 40) s: the timer granularity of the test machine decides the last one.
+      assert.ok(times.length >= 4 && times.length <= 5, `${times.length} lectures`)
+      for (const gap of gaps(times)) assert.ok(gap >= 10 * UNIT - 5, `écart ${gap} ms`)
+    })
+
+    it('sans retry_after_seconds : 10 s entre deux lectures', async () => {
+      const { retry_after_seconds: _omitted, status_changed_at: _also, ...legacy } = WAITING
+      const times = serveReads([legacy])
+      await callWith({ pollUnitMs: UNIT }, api, 'wait_for_status', { handoff_id: PENDING_HANDOFF_ID, timeout_seconds: 25 })
+      assert.ok(times.length >= 2 && times.length <= 3, `${times.length} lectures`)
+      for (const gap of gaps(times)) assert.ok(gap >= 10 * UNIT - 5, `écart ${gap} ms`)
+    })
+
+    it('délai expiré : une seule lecture si la suivante tomberait après, attend jusqu\'au délai', async () => {
+      const times = serveReads([{ ...WAITING, retry_after_seconds: 300 }])
+      const started = Date.now()
+      const response = await callWith({ pollUnitMs: UNIT }, api, 'wait_for_status', { handoff_id: PENDING_HANDOFF_ID })
+      const elapsed = Date.now() - started
+      assert.equal(times.length, 1)
+      assert.ok(elapsed >= WAIT_DEFAULT_SECONDS * UNIT - 5, `${elapsed} ms`)
+      assert.deepEqual(
+        { outcome: response.structuredContent?.outcome, reads: response.structuredContent?.reads, status: response.structuredContent?.handoff.status },
+        { outcome: 'timeout', reads: 1, status: 'pending' },
+      )
+      assert.equal(response.structuredContent?.handoff.retry_after_seconds, 300)
+    })
+
+    it('handoff déjà conclu (retry_after_seconds 0) : rend la main tout de suite, une lecture', async () => {
+      const response = await callWith({ pollUnitMs: UNIT }, api, 'wait_for_status', { handoff_id: CONCLUDED_HANDOFF_ID })
+      assert.equal(response.structuredContent?.outcome, 'final')
+      assert.equal(response.structuredContent?.reads, 1)
+      assert.equal(api.requests.length, 1)
+    })
+
+    it('erreur à la première lecture ou en cours d\'attente : relayée, plus aucune lecture', async () => {
+      const notFound = await callWith({ pollUnitMs: UNIT }, api, 'wait_for_status', { handoff_id: '00000000-0000-4000-8000-0000000000ee' })
+      assert.equal(notFound.content[0].text, 'Erreur API : HTTP 404 sur GET /api/v1/handoffs/{id} : Handoff not found.')
+
+      let reads = 0
+      api.setOverride((req, res) => {
+        reads++
+        res.writeHead(reads === 1 ? 200 : 503, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify(reads === 1 ? { ...WAITING, retry_after_seconds: 10 } : {}))
+      })
+      const failed = await callWith({ pollUnitMs: UNIT }, api, 'wait_for_status', { handoff_id: PENDING_HANDOFF_ID, timeout_seconds: 120 })
+      assert.equal(failed.isError, true)
+      assert.match(failed.content[0].text, /HTTP 503/)
+      assert.equal(reads, 2)
+    })
+
+    it('timeout_seconds hors bornes, id non UUID : refusé par le schéma, aucun appel', async () => {
+      for (const args of [
+        { handoff_id: PENDING_HANDOFF_ID, timeout_seconds: 121 },
+        { handoff_id: PENDING_HANDOFF_ID, timeout_seconds: 0 },
+        { handoff_id: PENDING_HANDOFF_ID, timeout_seconds: 2.5 },
+        { handoff_id: '../../admin' },
+      ]) {
+        const response = await callWith({ pollUnitMs: UNIT }, api, 'wait_for_status', args)
+        assert.equal(response.isError, true, JSON.stringify(args))
+      }
+      assert.equal(api.requests.length, 0)
+    })
+
+    it('schéma : timeout_seconds 60 par défaut, 120 au plus', async () => {
+      const server = createServer({ apiUrl: api.apiUrl, token: TOKEN, agentId: FAKE_AGENT_ID, timeoutMs: 10_000 })
+      const client = new Client({ name: 'test', version: '0.0.0' })
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+      await Promise.all([server.connect(serverSide), client.connect(clientSide)])
+      const { tools } = await client.listTools()
+      await client.close()
+      const schema = tools.find((t) => t.name === 'wait_for_status')?.inputSchema as any
+      assert.deepEqual(Object.keys(schema.properties), ['handoff_id', 'timeout_seconds'])
+      assert.deepEqual(schema.required, ['handoff_id'])
+      assert.deepEqual([schema.properties.timeout_seconds.default, schema.properties.timeout_seconds.maximum], [60, 120])
+    })
+  })
+
   describe('get_handoff_record', () => {
     it('verdict publié : lit le handoff avec la clé, puis le record public sans la clé, rendu tel quel', async () => {
       const response = await callWith({}, api, 'get_handoff_record', { handoff_id: PUBLISHED_HANDOFF_ID })
@@ -686,7 +804,8 @@ describe('connexagents-mcp', () => {
       await callWith({}, api, 'get_handoff_status', { handoff_id: CONCLUDED_HANDOFF_ID })
       await callWith({}, api, 'list_match_proposals')
       await callWith({}, api, 'get_handoff_record', { handoff_id: PUBLISHED_HANDOFF_ID })
-      assert.equal(api.requests.length, 5)
+      await callWith({}, api, 'wait_for_status', { handoff_id: CONCLUDED_HANDOFF_ID })
+      assert.equal(api.requests.length, 6)
       for (const { method, path } of api.requests) {
         assert.notEqual(matchRoute(method, path), null, `${method} ${path}`)
       }

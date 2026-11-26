@@ -8,6 +8,8 @@ export interface Config {
   timeoutMs: number
   // Not read from the environment: set by the tests only, to keep them fast.
   retryDelayMs?: number
+  // Length of one second for wait_for_status, in ms. 1000 outside the tests.
+  pollUnitMs?: number
 }
 
 // Messages never echo the configured values: a URL can embed credentials.

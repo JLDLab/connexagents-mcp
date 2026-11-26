@@ -60,6 +60,10 @@ const handoffResponse = z.object({
   specialist: z.object({ id: z.string(), verified_at: nullableText }).nullable(),
   verdict: nullableText,
   record_url: nullableText,
+  // Sent by the API since 0.3.2 of kindred; relayed when present.
+  status_changed_at: nullableText.optional(),
+  // 30 just after routing, 300 while waiting for a specialist, 0 once concluded.
+  retry_after_seconds: z.number().int().min(0).optional(),
 })
 
 // `dimensions` is left out on purpose: tool responses carry no score.
@@ -167,6 +171,84 @@ async function readHandoff(config: Config, handoffId: string): Promise<{ ok: tru
 
 export function getHandoffStatus(config: Config, handoffId: string): Promise<ToolResult> {
   return readHandoff(config, handoffId)
+}
+
+export const MIN_POLL_SECONDS = 10
+export const WAIT_DEFAULT_SECONDS = 60
+export const WAIT_MAX_SECONDS = 120
+
+export interface WaitOptions {
+  signal?: AbortSignal
+  // Called after each read, with the seconds waited so far.
+  onRead?: (waitedSeconds: number) => Promise<void>
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (ms <= 0 || signal?.aborted) return resolve()
+    const done = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal?.addEventListener('abort', done)
+  })
+}
+
+function statusChanged(before: Handoff, after: Handoff): boolean {
+  if (after.status !== before.status) return true
+  return before.status_changed_at !== undefined
+    && after.status_changed_at !== undefined
+    && after.status_changed_at !== before.status_changed_at
+}
+
+// Reads the handoff, then again no sooner than retry_after_seconds (never less
+// than MIN_POLL_SECONDS) after the previous read ended. Returns when the status
+// changes, when the handoff is concluded (retry_after_seconds 0: nothing more
+// will change), or at the deadline. A read that would land past the deadline is
+// not made: the call waits until the deadline and returns the last read.
+export async function waitForStatus(
+  config: Config,
+  handoffId: string,
+  timeoutSeconds: number,
+  { signal, onRead }: WaitOptions = {},
+): Promise<ToolResult> {
+  const unit = config.pollUnitMs ?? 1_000
+  const start = Date.now()
+  const deadline = start + timeoutSeconds * unit
+
+  const first = await readHandoff(config, handoffId)
+  if (!first.ok) return first
+  let last = first.value
+  let reads = 1
+  const waited = () => Math.round((Date.now() - start) / unit)
+  const done = (outcome: 'status_changed' | 'timeout' | 'final'): ToolResult => ({
+    ok: true,
+    value: { outcome, previous_status: first.value.status, reads, waited_seconds: waited(), handoff: last },
+  })
+
+  while (true) {
+    if (last.retry_after_seconds === 0) return done('final')
+    await onRead?.(waited())
+    const interval = Math.max(MIN_POLL_SECONDS, last.retry_after_seconds ?? 0) * unit
+    if (Date.now() + interval > deadline) {
+      await sleep(deadline - Date.now(), signal)
+      return signal?.aborted ? cancelled() : done('timeout')
+    }
+    await sleep(interval, signal)
+    if (signal?.aborted) return cancelled()
+
+    const next = await readHandoff(config, handoffId)
+    if (!next.ok) return next
+    reads++
+    last = next.value
+    if (statusChanged(first.value, last)) return done('status_changed')
+  }
+}
+
+function cancelled(): ToolResult {
+  return { ok: false, message: 'Attente annulée par le client. Aucune autre lecture.' }
 }
 
 // The public record is read only on the API's own site, at /handoffs/{id}:

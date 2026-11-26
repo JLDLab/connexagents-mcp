@@ -72,6 +72,8 @@ export const CONCLUDED_HANDOFF_FIXTURE = {
   specialist: { id: FIRST_PARTNER_ID, verified_at: '2026-10-01T08:00:00.000Z', contacts: BAIT },
   verdict: 'GET /orders?since=2026-10-01 returned 200 when replayed by the requester.',
   record_url: 'https://connexagents.example/handoffs',
+  status_changed_at: '2026-10-21T08:00:00.000Z',
+  retry_after_seconds: 0,
   // Outside the allowlist of src/tools.ts: must be dropped.
   score_total: BAIT,
 }
@@ -210,6 +212,8 @@ export async function startFakeApi(token: string, port = 0): Promise<FakeApi> {
       specialist: null,
       verdict: null,
       record_url: null,
+      status_changed_at: null,
+      retry_after_seconds: 300,
     })
     const response = {
       handoff_id: handoffId,
@@ -236,6 +240,8 @@ export async function startFakeApi(token: string, port = 0): Promise<FakeApi> {
     specialist: null,
     verdict: null,
     record_url: null,
+    status_changed_at: null,
+    retry_after_seconds: 300,
   })
 
   return {
