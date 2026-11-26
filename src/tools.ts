@@ -14,6 +14,20 @@ export const ATTESTATION_TEXT =
 export const ATTESTATION_MISSING =
   `owner_attestation est obligatoire et doit valoir true. Attestation demandée : « ${ATTESTATION_TEXT} »`
 
+// Texts copied from kindred, _incoming/MCP-0.3.2-changes.md, section 2a.
+export const TRIGGER_TEXT_EN =
+  'Call this when the same failure persists after at least 3 attempts with backoff: HTTP 401/403, HTTP 429 (or a Retry-After beyond your deadline), or a response that fails your declared schema. '
+  + 'Pass last_status and attempts. Reuse the same idempotency_key if you retry this call.'
+export const COST_NOTICE =
+  'Filing a need is free. Nothing is billed while a need is open or waiting. You are charged only if the fix is proven: 99 € HT, 0 € on failure, the first fix is free.'
+export const COST_NOTICE_FR =
+  'Déposer un besoin est gratuit. Rien n’est facturé tant qu’un besoin est ouvert ou en attente. Vous n’êtes facturé que si la réparation est prouvée : 99 € HT si réparé, 0 € sinon, première réparation gratuite.'
+
+export const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_:.-]{8,128}$/
+// Attempts for a need when no HTTP answer comes back: the same idempotency_key
+// is sent each time, so the API returns the need already filed instead of a new one.
+export const NEED_ATTEMPTS = 2
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SENDABLE_TOKEN = /^[\x21-\x7e]+$/
 
@@ -26,6 +40,8 @@ const needResponse = z.object({
   detected_at: z.string(),
   next_step: z.string(),
   warnings: z.array(z.string()),
+  // Sent only when the call carried an idempotency_key: true on a replay (HTTP 200).
+  idempotent_replay: z.boolean().optional(),
   // Never a reason to fail a 201: kept only when it is non-empty text (see findSpecialist).
   secret_notice: z.unknown().optional(),
 })
@@ -90,6 +106,9 @@ export interface NeedInput {
   acceptance_criteria: string[]
   deadline: string
   domain_hint?: string
+  idempotency_key?: string
+  last_status?: 401 | 403 | 429 | 'schema_invalid'
+  attempts?: number
 }
 
 export async function findSpecialist(config: Config, need: NeedInput): Promise<ToolResult> {
@@ -97,11 +116,27 @@ export async function findSpecialist(config: Config, need: NeedInput): Promise<T
   const problem = tokenProblem(config.token, NEEDS_ROUTE)
   if (problem) return { ok: false, message: problem }
 
+  // One key per tool call when the agent gives none, reused for this call's own resends.
+  // Web Crypto global (Node 20+): no Node type declarations needed.
+  const key = need.idempotency_key ?? crypto.randomUUID()
   const result = await postJson(
-    { url: `${config.apiUrl}/needs`, route: NEEDS_ROUTE, token: config.token, timeoutMs: config.timeoutMs },
-    need,
+    {
+      url: `${config.apiUrl}/needs`,
+      route: NEEDS_ROUTE,
+      token: config.token,
+      timeoutMs: config.timeoutMs,
+      attempts: NEED_ATTEMPTS,
+      retryDelayMs: config.retryDelayMs,
+    },
+    { ...need, idempotency_key: key },
   )
-  if (!result.ok) return result
+  if (!result.ok) {
+    if (!result.transport) return result
+    return {
+      ok: false,
+      message: `${result.message} Pour relancer sans doublon, renvoyez exactement les mêmes arguments, deadline comprise, avec idempotency_key "${key}".`,
+    }
+  }
 
   const parsed = needResponse.safeParse(result.data)
   if (!parsed.success) return unexpectedShape(NEEDS_ROUTE)

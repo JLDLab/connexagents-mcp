@@ -6,6 +6,8 @@ export interface Config {
   token: string | undefined
   agentId: string | undefined
   timeoutMs: number
+  // Not read from the environment: set by the tests only, to keep them fast.
+  retryDelayMs?: number
 }
 
 // Messages never echo the configured values: a URL can embed credentials.

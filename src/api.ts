@@ -1,4 +1,5 @@
-export type ApiResult = { ok: true; data: unknown } | { ok: false; message: string }
+// `transport` marks a failure with no HTTP answer: the request may or may not have been applied.
+export type ApiResult = { ok: true; data: unknown } | { ok: false; message: string; transport?: true }
 
 export const UNAUTHORIZED_MESSAGE = 'token opérateur manquant ou invalide'
 
@@ -14,7 +15,13 @@ interface ApiRequest {
   route: string
   token?: string
   timeoutMs: number
+  // Total attempts when no HTTP answer comes back (timeout, connection error). Default 1.
+  // Only for a request the API recognises when it is sent again (idempotency_key).
+  attempts?: number
+  retryDelayMs?: number
 }
+
+const DEFAULT_RETRY_DELAY_MS = 1_000
 
 const TOKEN_PATTERN = /\b(?:cxa|cxo|knd)_[A-Za-z0-9_-]+/g
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]+/g
@@ -48,14 +55,32 @@ function apiErrorDetail(body: string, token: string | undefined): string {
   return ` : ${Array.from(masked).slice(0, MAX_DETAIL_CHARS).join('')}`
 }
 
-// One attempt only. Redirects are reported, not followed, so the token
-// cannot be carried to another address.
-async function send(
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+// Sends again only when no HTTP answer came back, and only as many times as
+// `attempts` allows. Any HTTP status, error or not, ends the call. Redirects
+// are reported, not followed, so the token cannot be carried to another address.
+async function send(request: ApiRequest, method: 'GET' | 'POST', payload?: unknown): Promise<ApiResult> {
+  const attempts = Math.max(1, request.attempts ?? 1)
+  let result: ApiResult = { ok: false, message: '' }
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    if (attempt > 1) await wait(request.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS)
+    result = await sendOnce(request, method, payload, attempts)
+    if (result.ok || !result.transport) return result
+  }
+  return result
+}
+
+async function sendOnce(
   { url, route, token, timeoutMs }: ApiRequest,
   method: 'GET' | 'POST',
-  payload?: unknown,
+  payload: unknown,
+  attempts: number,
 ): Promise<ApiResult> {
   const unknownOutcome = method === 'POST' ? UNKNOWN_WRITE_OUTCOME : ''
+  const tries = attempts > 1 ? ` (${attempts} tentatives)` : ''
   let response: Response
   let body: string
   try {
@@ -74,12 +99,12 @@ async function send(
   } catch (err) {
     const name = (err as Error).name
     if (name === 'TimeoutError' || name === 'AbortError') {
-      return { ok: false, message: `Délai de ${timeoutMs / 1000} s dépassé sur ${route}. Aucune nouvelle tentative.${unknownOutcome}` }
+      return { ok: false, transport: true, message: `Délai de ${timeoutMs / 1000} s dépassé sur ${route}${tries}. Aucune nouvelle tentative.${unknownOutcome}` }
     }
     // Only a system code: the raw message of a fetch error is never relayed.
     const code = (err as { cause?: { code?: unknown } }).cause?.code
     const suffix = typeof code === 'string' && /^[A-Z0-9_]+$/.test(code) ? ` (${code})` : ''
-    return { ok: false, message: `Appel impossible sur ${route}${suffix}. Aucune nouvelle tentative.${unknownOutcome}` }
+    return { ok: false, transport: true, message: `Appel impossible sur ${route}${suffix}${tries}. Aucune nouvelle tentative.${unknownOutcome}` }
   }
 
   if (response.status === 401) {

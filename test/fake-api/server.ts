@@ -76,7 +76,10 @@ export const CONCLUDED_HANDOFF_FIXTURE = {
   score_total: BAIT,
 }
 
-type Override = (req: IncomingMessage, res: ServerResponse) => boolean | void
+// Fields compared when a need comes back with an idempotency_key already seen.
+const REPLAY_FIELDS = ['gap_summary', 'acceptance_criteria', 'deadline', 'domain_hint', 'severity', 'blocked_runs', 'end_customer_affected', 'last_status', 'attempts']
+
+type Override =(req: IncomingMessage, res: ServerResponse) => boolean | void
 
 export interface RecordedRequest {
   method: string
@@ -115,6 +118,7 @@ export function matchRoute(method: string, path: string): 'needs' | 'handoff' | 
 export async function startFakeApi(token: string, port = 0): Promise<FakeApi> {
   const requests: RecordedRequest[] = []
   const handoffs = new Map<string, unknown>([[CONCLUDED_HANDOFF_ID, CONCLUDED_HANDOFF_FIXTURE]])
+  const filed = new Map<string, { content: string; response: Record<string, unknown> }>()
   let override: Override | null = null
 
   const server: Server = createServer(async (req, res) => {
@@ -154,6 +158,18 @@ export async function startFakeApi(token: string, port = 0): Promise<FakeApi> {
     if (typeof body.gap_summary !== 'string' || body.gap_summary.length < 20) {
       return sendJson(res, 400, { error: 'gap_summary must be 20 to 500 characters.', field: 'gap_summary' })
     }
+    // Same rule as the API: same key and same content → 200 with the need already filed.
+    const key = (body as { idempotency_key?: unknown }).idempotency_key
+    const content = JSON.stringify(REPLAY_FIELDS.map((field) => (body as Record<string, unknown>)[field] ?? null))
+    if (typeof key === 'string') {
+      const previous = filed.get(key)
+      if (previous) {
+        if (previous.content !== content) {
+          return sendJson(res, 409, { error: 'idempotency_key already used with a different content.' })
+        }
+        return sendJson(res, 200, { ...previous.response, idempotent_replay: true })
+      }
+    }
     const handoffId = randomUUID()
     const detectedAt = new Date().toISOString()
     handoffs.set(handoffId, {
@@ -164,14 +180,17 @@ export async function startFakeApi(token: string, port = 0): Promise<FakeApi> {
       verdict: null,
       record_url: null,
     })
-    return sendJson(res, 201, {
+    const response = {
       handoff_id: handoffId,
       status: 'pending',
       detected_at: detectedAt,
       next_step: NEXT_STEP_FIXTURE,
       warnings: [],
       score_total: BAIT,
-    })
+    }
+    if (typeof key !== 'string') return sendJson(res, 201, response)
+    filed.set(key, { content, response })
+    return sendJson(res, 201, { ...response, idempotent_replay: false })
   })
 
   await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve))
