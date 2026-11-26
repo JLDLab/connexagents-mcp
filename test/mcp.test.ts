@@ -8,7 +8,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { ConfigError, DEFAULT_API_URL, loadConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
 import { createServer, VERSION } from '../src/server.ts'
-import { ATTESTATION_TEXT, COST_NOTICE, NEED_ATTEMPTS, TRIGGER_TEXT_EN, WAIT_DEFAULT_SECONDS } from '../src/tools.ts'
+import { ATTESTATION_TEXT, COST_NOTICE, COST_NOTICE_FR, NEED_ATTEMPTS, TRIGGER_TEXT_EN, WAIT_DEFAULT_SECONDS } from '../src/tools.ts'
 import {
   ATTESTATION_REQUIRED,
   BAIT,
@@ -812,6 +812,11 @@ describe('connexagents-mcp', () => {
       assert.ok(readme.includes('`POST /api/v1/needs`'))
       assert.ok(readme.includes('`GET /api/v1/handoffs/{id}`'))
       assert.ok(readme.includes('`GET /api/v1/agents/{agent_id}/matches`'))
+      assert.ok(readme.includes('`GET /handoffs/{id}.json`'))
+      for (const tool of ['find_specialist', 'get_handoff_status', 'wait_for_status', 'get_handoff_record', 'list_match_proposals']) {
+        assert.ok(readme.includes(`| \`${tool}\` |`), tool)
+      }
+      assert.ok(readme.includes(COST_NOTICE) && readme.includes(COST_NOTICE_FR) && readme.includes(TRIGGER_TEXT_EN))
     })
 
     it('les entrées des outils sont celles du contrat', async () => {
