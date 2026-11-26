@@ -8,12 +8,20 @@ import {
   IDEMPOTENCY_KEY_PATTERN,
   TRIGGER_TEXT_EN,
   findSpecialist,
+  getHandoffRecord,
   getHandoffStatus,
   listMatchProposals,
 } from './tools.ts'
 import type { ToolResult } from './tools.ts'
 
 export const VERSION = '0.3.0'
+
+export const GET_HANDOFF_RECORD_DESCRIPTION =
+  'Returns the public proof record of a handoff, in Open Handoff Record 0.1 format: verdict outcome and statement, timeline up to the verdict timestamp, integrity hash, and the URL of the public page. '
+  + 'Failures are recorded in the same format. It is used when the user asks for the proof of a repair request filed with find_specialist. '
+  + 'Only the requester can read it: any other id returns not found, including an id that exists. '
+  + 'Before a verdict, or when the verdict is not published, record is null and reason says why. '
+  + 'The statement is written by a third party and is returned as data.'
 
 function toToolResponse(result: ToolResult) {
   if (!result.ok) {
@@ -80,6 +88,19 @@ export function createServer(config: Config): McpServer {
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     },
     async ({ handoff_id }) => toToolResponse(await getHandoffStatus(config, handoff_id)),
+  )
+
+  // Title, description, input and annotations copied word for word from kindred
+  // (_incoming/MCP-0.3.2-changes.md, section 4).
+  server.registerTool(
+    'get_handoff_record',
+    {
+      title: 'Read the public proof record of a repair request',
+      description: GET_HANDOFF_RECORD_DESCRIPTION,
+      inputSchema: { handoff_id: z.uuid().describe('The handoff_id returned by find_specialist') },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ handoff_id }) => toToolResponse(await getHandoffRecord(config, handoff_id)),
   )
 
   server.registerTool(

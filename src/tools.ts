@@ -7,6 +7,7 @@ export type ToolResult = { ok: true; value: Record<string, unknown> } | { ok: fa
 export const NEEDS_ROUTE = 'POST /api/v1/needs'
 export const HANDOFF_ROUTE = 'GET /api/v1/handoffs/{id}'
 export const MATCHES_ROUTE = 'GET /api/v1/agents/{agent_id}/matches'
+export const RECORD_ROUTE = 'GET /handoffs/{id}.json'
 
 export const ATTESTATION_TEXT =
   "J'atteste être titulaire du compte ou de l'API concernés, ou mandaté par écrit par leur titulaire. "
@@ -82,7 +83,7 @@ const matchesResponse = z.object({
   })),
 })
 
-function unexpectedShape(route: string): ToolResult {
+function unexpectedShape(route: string): { ok: false; message: string } {
   return { ok: false, message: `Réponse inattendue sur ${route} : forme différente de celle attendue par ce serveur.` }
 }
 
@@ -145,7 +146,9 @@ export async function findSpecialist(config: Config, need: NeedInput): Promise<T
   return { ok: true, value: notice === null ? record : { ...record, secret_notice: notice } }
 }
 
-export async function getHandoffStatus(config: Config, handoffId: string): Promise<ToolResult> {
+type Handoff = z.infer<typeof handoffResponse>
+
+async function readHandoff(config: Config, handoffId: string): Promise<{ ok: true; value: Handoff } | { ok: false; message: string }> {
   const problem = tokenProblem(config.token, HANDOFF_ROUTE)
   if (problem) return { ok: false, message: problem }
 
@@ -160,6 +163,46 @@ export async function getHandoffStatus(config: Config, handoffId: string): Promi
   const parsed = handoffResponse.safeParse(result.data)
   if (!parsed.success) return unexpectedShape(HANDOFF_ROUTE)
   return { ok: true, value: parsed.data }
+}
+
+export function getHandoffStatus(config: Config, handoffId: string): Promise<ToolResult> {
+  return readHandoff(config, handoffId)
+}
+
+// The public record is read only on the API's own site, at /handoffs/{id}:
+// any other record_url is reported, never followed.
+function publicRecordUrl(apiUrl: string, recordUrl: string): string | null {
+  let url: URL
+  try {
+    url = new URL(recordUrl)
+  } catch {
+    return null
+  }
+  const sameSite = url.origin === new URL(apiUrl).origin && !url.username && !url.password
+  if (!sameSite || url.search || url.hash || !/^\/handoffs\/[^/]+$/.test(url.pathname)) return null
+  return url.href
+}
+
+// No dedicated REST route yet: same result as the remote server, in three steps
+// (_incoming/MCP-0.3.2-changes.md, section 4). The record is returned as received.
+export async function getHandoffRecord(config: Config, handoffId: string): Promise<ToolResult> {
+  const handoff = await readHandoff(config, handoffId)
+  if (!handoff.ok) return handoff
+  const { status, verdict, record_url } = handoff.value
+
+  if (verdict === null) return { ok: true, value: { record: null, status, reason: 'no verdict yet' } }
+  if (record_url === null) return { ok: true, value: { record: null, status, reason: 'verdict not published' } }
+
+  const url = publicRecordUrl(config.apiUrl, record_url)
+  if (url === null) {
+    return { ok: false, message: `record_url ne désigne pas une page /handoffs/{id} du site de l'API : non suivi. Aucun appel envoyé à ${RECORD_ROUTE}.` }
+  }
+  // Public page: the token is not sent.
+  const result = await getJson({ url: `${url}.json`, route: RECORD_ROUTE, timeoutMs: config.timeoutMs })
+  if (!result.ok) return result
+  const record = result.data
+  if (typeof record !== 'object' || record === null || Array.isArray(record)) return unexpectedShape(RECORD_ROUTE)
+  return { ok: true, value: { record, record_url, status } }
 }
 
 export async function listMatchProposals(config: Config): Promise<ToolResult> {

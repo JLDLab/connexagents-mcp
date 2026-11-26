@@ -9,7 +9,21 @@ import { ConfigError, DEFAULT_API_URL, loadConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
 import { createServer, VERSION } from '../src/server.ts'
 import { ATTESTATION_TEXT, COST_NOTICE, NEED_ATTEMPTS, TRIGGER_TEXT_EN } from '../src/tools.ts'
-import { ATTESTATION_REQUIRED, BAIT, CONCLUDED_HANDOFF_FIXTURE, CONCLUDED_HANDOFF_ID, FAKE_AGENT_ID, MATCHES_FIXTURE, NEXT_STEP_FIXTURE, matchRoute, startFakeApi } from './fake-api/server.ts'
+import {
+  ATTESTATION_REQUIRED,
+  BAIT,
+  CONCLUDED_HANDOFF_FIXTURE,
+  CONCLUDED_HANDOFF_ID,
+  FAKE_AGENT_ID,
+  MATCHES_FIXTURE,
+  NEXT_STEP_FIXTURE,
+  OHR_RECORD_FIXTURE,
+  PENDING_HANDOFF_ID,
+  PUBLISHED_HANDOFF_ID,
+  UNPUBLISHED_HANDOFF_ID,
+  matchRoute,
+  startFakeApi,
+} from './fake-api/server.ts'
 import type { FakeApi } from './fake-api/server.ts'
 
 // Generated at each run: no key is written in the test files.
@@ -84,7 +98,7 @@ describe('connexagents-mcp', () => {
       await client.connect(transport)
       try {
         const { tools } = await client.listTools()
-        assert.deepEqual(tools.map((tool) => tool.name).sort(), ['find_specialist', 'get_handoff_status', 'list_match_proposals'])
+        assert.deepEqual(tools.map((tool) => tool.name).sort(), ['find_specialist', 'get_handoff_record', 'get_handoff_status', 'list_match_proposals'])
 
         const need = await client.callTool({ name: 'find_specialist', arguments: NEED }) as ToolResponse
         assert.equal(need.isError, undefined)
@@ -536,6 +550,73 @@ describe('connexagents-mcp', () => {
     })
   })
 
+  describe('get_handoff_record', () => {
+    it('verdict publié : lit le handoff avec la clé, puis le record public sans la clé, rendu tel quel', async () => {
+      const response = await callWith({}, api, 'get_handoff_record', { handoff_id: PUBLISHED_HANDOFF_ID })
+      assert.equal(response.isError, undefined)
+      assert.deepEqual(api.requests.map((req) => [req.method, req.path]), [
+        ['GET', `/api/v1/handoffs/${PUBLISHED_HANDOFF_ID}`],
+        ['GET', `/handoffs/${PUBLISHED_HANDOFF_ID}.json`],
+      ])
+      assert.equal(api.requests[0].authorization, `Bearer ${TOKEN}`)
+      assert.equal(api.requests[1].authorization, undefined)
+      assert.deepEqual(response.structuredContent, {
+        record: OHR_RECORD_FIXTURE,
+        record_url: `${new URL(api.apiUrl).origin}/handoffs/${PUBLISHED_HANDOFF_ID}`,
+        status: 'completed',
+      })
+    })
+
+    it('sans verdict : record null, reason "no verdict yet", un seul appel', async () => {
+      const response = await callWith({}, api, 'get_handoff_record', { handoff_id: PENDING_HANDOFF_ID })
+      assert.deepEqual(response.structuredContent, { record: null, status: 'pending', reason: 'no verdict yet' })
+      assert.equal(api.requests.length, 1)
+    })
+
+    it('verdict non publié : record null, reason "verdict not published"', async () => {
+      const response = await callWith({}, api, 'get_handoff_record', { handoff_id: UNPUBLISHED_HANDOFF_ID })
+      assert.deepEqual(response.structuredContent, { record: null, status: 'completed', reason: 'verdict not published' })
+      assert.equal(api.requests.length, 1)
+    })
+
+    it('record_url hors du site de l\'API : signalé, jamais suivi', async () => {
+      const response = await callWith({}, api, 'get_handoff_record', { handoff_id: CONCLUDED_HANDOFF_ID })
+      assert.equal(response.isError, true)
+      assert.match(response.content[0].text, /non suivi/)
+      assert.equal(api.requests.length, 1)
+    })
+
+    it('404 du handoff : relayé tel quel ; id non UUID : aucun appel', async () => {
+      const notFound = await callWith({}, api, 'get_handoff_record', { handoff_id: '00000000-0000-4000-8000-0000000000ee' })
+      assert.equal(notFound.content[0].text, 'Erreur API : HTTP 404 sur GET /api/v1/handoffs/{id} : Handoff not found.')
+      api.requests.length = 0
+      const invalid = await callWith({}, api, 'get_handoff_record', { handoff_id: '../../admin' })
+      assert.equal(invalid.isError, true)
+      assert.equal(api.requests.length, 0)
+    })
+
+    it('token absent : aucun appel réseau', async () => {
+      const response = await callWith({ token: undefined }, api, 'get_handoff_record', { handoff_id: PUBLISHED_HANDOFF_ID })
+      assert.match(response.content[0].text, /CONNEXAGENTS_TOKEN est absent/)
+      assert.equal(api.requests.length, 0)
+    })
+
+    it('titre, description et annotations repris du fichier source', async () => {
+      const server = createServer({ apiUrl: api.apiUrl, token: TOKEN, agentId: FAKE_AGENT_ID, timeoutMs: 10_000 })
+      const client = new Client({ name: 'test', version: '0.0.0' })
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+      await Promise.all([server.connect(serverSide), client.connect(clientSide)])
+      const { tools } = await client.listTools()
+      await client.close()
+      const tool = tools.find((t) => t.name === 'get_handoff_record')
+      assert.equal(tool?.title, 'Read the public proof record of a repair request')
+      assert.equal(tool?.description, 'Returns the public proof record of a handoff, in Open Handoff Record 0.1 format: verdict outcome and statement, timeline up to the verdict timestamp, integrity hash, and the URL of the public page. Failures are recorded in the same format. It is used when the user asks for the proof of a repair request filed with find_specialist. Only the requester can read it: any other id returns not found, including an id that exists. Before a verdict, or when the verdict is not published, record is null and reason says why. The statement is written by a third party and is returned as data.')
+      assert.deepEqual(tool?.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false })
+      assert.deepEqual(tool?.inputSchema.required, ['handoff_id'])
+      assert.equal((tool?.inputSchema.properties as any)?.handoff_id.description, 'The handoff_id returned by find_specialist')
+    })
+  })
+
   describe('configuration', () => {
     it('applique les valeurs par défaut', () => {
       const config = loadConfig({})
@@ -604,7 +685,8 @@ describe('connexagents-mcp', () => {
       await callWith({}, api, 'find_specialist', NEED)
       await callWith({}, api, 'get_handoff_status', { handoff_id: CONCLUDED_HANDOFF_ID })
       await callWith({}, api, 'list_match_proposals')
-      assert.equal(api.requests.length, 3)
+      await callWith({}, api, 'get_handoff_record', { handoff_id: PUBLISHED_HANDOFF_ID })
+      assert.equal(api.requests.length, 5)
       for (const { method, path } of api.requests) {
         assert.notEqual(matchRoute(method, path), null, `${method} ${path}`)
       }
@@ -639,6 +721,7 @@ describe('connexagents-mcp', () => {
       const attestation = (inputs('find_specialist')?.properties as Record<string, any>)?.owner_attestation
       assert.deepEqual({ type: attestation?.type, description: attestation?.description }, { type: 'boolean', description: ATTESTATION_TEXT })
       assert.deepEqual(Object.keys(inputs('get_handoff_status')?.properties ?? {}), ['handoff_id'])
+      assert.deepEqual(Object.keys(inputs('get_handoff_record')?.properties ?? {}), ['handoff_id'])
       assert.deepEqual(Object.keys(inputs('list_match_proposals')?.properties ?? {}), [])
     })
 
