@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.2 — 26/11/2026
+
+Aucun changement incompatible : un appel 0.3.0 sans les nouveaux champs reçoit les mêmes champs qu'avant, plus `idempotent_replay` sur `find_specialist` (le serveur envoie désormais une clé à chaque dépôt).
+
+### Ajouts
+
+- `find_specialist` accepte `idempotency_key`, `last_status` (`401`, `403`, `429` ou `"schema_invalid"`) et `attempts` (1 à 1 000 000). Même clé et même contenu dans les 24 h : HTTP 200, même `handoff_id`, `idempotent_replay: true`, traité comme un succès. Même clé, autre contenu : HTTP 409, renvoyé comme erreur.
+- Sans clé fournie, le serveur en génère une (UUID) par appel d'outil. Un dépôt resté sans réponse HTTP (délai, connexion) est renvoyé une fois avec la même clé ; sans réponse la seconde fois, le message donne la clé à réutiliser. Aucune relance sur une réponse HTTP.
+- Description de `find_specialist` : quand l'appeler (après au moins 3 tentatives avec backoff sur 401/403, 429 ou réponse hors schéma), coût, et rejeu par `idempotency_key` à la place de « never retried ».
+- `get_handoff_status` relaie `status_changed_at` et `retry_after_seconds` quand l'API les fournit.
+- Nouvel outil `wait_for_status` : attend un changement de statut en un seul appel (`timeout_seconds` 60 par défaut, 120 au plus), en respectant `retry_after_seconds` et au moins 10 s entre deux lectures.
+- Nouvel outil `get_handoff_record` : record de preuve public au format Open Handoff Record 0.1, lu sur `GET /handoffs/{id}.json` (sans la clé), ou `record: null` avec `reason`.
+- README : outils, coût, relances et idempotence, attente de statut.
+
+### Vérification
+
+- Vérifié contre le faux serveur. Appel réel à faire.
+
+### Divers
+
+- Version 0.3.2 dans `package.json`, `package-lock.json`, `server.json`, `.claude-plugin/plugin.json`, `.mcp.json` (lanceur du plugin) et le serveur MCP.
+
 ## 0.3.0 — 21/11/2026
 
 ### Changement incompatible

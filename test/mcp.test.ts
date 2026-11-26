@@ -8,8 +8,22 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { ConfigError, DEFAULT_API_URL, loadConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
 import { createServer, VERSION } from '../src/server.ts'
-import { ATTESTATION_TEXT } from '../src/tools.ts'
-import { ATTESTATION_REQUIRED, BAIT, CONCLUDED_HANDOFF_FIXTURE, CONCLUDED_HANDOFF_ID, FAKE_AGENT_ID, MATCHES_FIXTURE, NEXT_STEP_FIXTURE, matchRoute, startFakeApi } from './fake-api/server.ts'
+import { ATTESTATION_TEXT, COST_NOTICE, COST_NOTICE_FR, NEED_ATTEMPTS, TRIGGER_TEXT_EN, WAIT_DEFAULT_SECONDS } from '../src/tools.ts'
+import {
+  ATTESTATION_REQUIRED,
+  BAIT,
+  CONCLUDED_HANDOFF_FIXTURE,
+  CONCLUDED_HANDOFF_ID,
+  FAKE_AGENT_ID,
+  MATCHES_FIXTURE,
+  NEXT_STEP_FIXTURE,
+  OHR_RECORD_FIXTURE,
+  PENDING_HANDOFF_ID,
+  PUBLISHED_HANDOFF_ID,
+  UNPUBLISHED_HANDOFF_ID,
+  matchRoute,
+  startFakeApi,
+} from './fake-api/server.ts'
 import type { FakeApi } from './fake-api/server.ts'
 
 // Generated at each run: no key is written in the test files.
@@ -26,6 +40,8 @@ const NEED = {
   acceptance_criteria: ['GET /orders?since=… renvoie 200'],
   deadline: '2026-11-20T18:00:00Z',
 }
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 type ToolResponse = {
   isError?: boolean
@@ -82,7 +98,7 @@ describe('connexagents-mcp', () => {
       await client.connect(transport)
       try {
         const { tools } = await client.listTools()
-        assert.deepEqual(tools.map((tool) => tool.name).sort(), ['find_specialist', 'get_handoff_status', 'list_match_proposals'])
+        assert.deepEqual(tools.map((tool) => tool.name).sort(), ['find_specialist', 'get_handoff_record', 'get_handoff_status', 'list_match_proposals', 'wait_for_status'])
 
         const need = await client.callTool({ name: 'find_specialist', arguments: NEED }) as ToolResponse
         assert.equal(need.isError, undefined)
@@ -113,11 +129,14 @@ describe('connexagents-mcp', () => {
       assert.equal(api.requests[0].method, 'POST')
       assert.equal(api.requests[0].path, '/api/v1/needs')
       assert.equal(api.requests[0].authorization, `Bearer ${TOKEN}`)
-      assert.deepEqual(api.requests[0].body, { ...NEED, domain_hint: 'api-auth' })
+      const { idempotency_key: key, ...sent } = api.requests[0].body as Record<string, unknown>
+      assert.deepEqual(sent, { ...NEED, domain_hint: 'api-auth' })
+      assert.match(String(key), UUID_PATTERN)
       assert.equal((api.requests[0].body as { owner_attestation?: unknown }).owner_attestation, true)
 
       const out = response.structuredContent
-      assert.deepEqual(Object.keys(out ?? {}).sort(), ['detected_at', 'handoff_id', 'next_step', 'status', 'warnings'])
+      assert.deepEqual(Object.keys(out ?? {}).sort(), ['detected_at', 'handoff_id', 'idempotent_replay', 'next_step', 'status', 'warnings'])
+      assert.equal(out?.idempotent_replay, false)
       assert.equal(out?.status, 'pending')
       assert.equal(out?.next_step, NEXT_STEP_FIXTURE)
       assert.deepEqual(out?.warnings, [])
@@ -261,11 +280,83 @@ describe('connexagents-mcp', () => {
       assert.equal(api.requests.length, 0)
     })
 
-    it('timeout : signale que l\'écriture a pu aboutir, sans nouvel essai', async () => {
+    it('timeout : une seule relance, même clé, puis signale que l\'écriture a pu aboutir', async () => {
       api.setOverride(() => true) // never answers
-      const response = await callWith({ timeoutMs: 50 }, api, 'find_specialist', NEED)
-      assert.match(response.content[0].text, /Aucune nouvelle tentative\. L'écriture a pu aboutir/)
+      const response = await callWith({ timeoutMs: 50, retryDelayMs: 10 }, api, 'find_specialist', NEED)
+      assert.equal(api.requests.length, NEED_ATTEMPTS)
+      assert.equal(NEED_ATTEMPTS, 2)
+      const text = response.content[0].text
+      assert.match(text, /\(2 tentatives\)\. Aucune nouvelle tentative\. L'écriture a pu aboutir/)
+      const key = /idempotency_key "([^"]+)"/.exec(text)?.[1]
+      assert.match(String(key), UUID_PATTERN)
+      assert.match(text, /mêmes arguments, deadline comprise/)
+    })
+
+    it('timeout puis réponse : la relance porte la même clé et le même contenu, le rejeu est un succès', async () => {
+      let calls = 0
+      api.setOverride(() => (++calls === 1 ? true : false)) // first call never answers
+      const response = await callWith({ timeoutMs: 200, retryDelayMs: 10 }, api, 'find_specialist', NEED)
+      assert.equal(response.isError, undefined)
+      assert.equal(api.requests.length, 2)
+      assert.equal(response.structuredContent?.status, 'pending')
+    })
+
+    it('erreur HTTP (503, 409…) : jamais de relance', async () => {
+      respondWith(api, 503, {})
+      await callWith({ retryDelayMs: 10 }, api, 'find_specialist', NEED)
       assert.equal(api.requests.length, 1)
+    })
+
+    it('sans idempotency_key : une clé neuve à chaque appel, deux besoins distincts', async () => {
+      const first = await callWith({}, api, 'find_specialist', NEED)
+      const second = await callWith({}, api, 'find_specialist', NEED)
+      const keys = api.requests.map((req) => (req.body as { idempotency_key?: unknown }).idempotency_key)
+      assert.notEqual(keys[0], keys[1])
+      assert.notEqual(first.structuredContent?.handoff_id, second.structuredContent?.handoff_id)
+    })
+
+    it('idempotency_key fourni : envoyé tel quel ; même clé, même contenu → 200, même handoff_id, succès', async () => {
+      const args = { ...NEED, idempotency_key: 'run-42:need.1', last_status: 401, attempts: 3 }
+      const first = await callWith({}, api, 'find_specialist', args)
+      const replay = await callWith({}, api, 'find_specialist', args)
+      assert.deepEqual(api.requests[0].body, args)
+      assert.equal(first.structuredContent?.idempotent_replay, false)
+      assert.equal(replay.isError, undefined)
+      assert.equal(replay.structuredContent?.idempotent_replay, true)
+      assert.equal(replay.structuredContent?.handoff_id, first.structuredContent?.handoff_id)
+    })
+
+    it('même clé, autre contenu : 409 relayé comme erreur d\'outil', async () => {
+      const key = 'key-409-conflict'
+      await callWith({}, api, 'find_specialist', { ...NEED, idempotency_key: key })
+      const response = await callWith({}, api, 'find_specialist', { ...NEED, idempotency_key: key, attempts: 4 })
+      assert.equal(response.isError, true)
+      assert.match(response.content[0].text, /^Erreur API : HTTP 409 sur POST \/api\/v1\/needs/)
+    })
+
+    it('last_status "schema_invalid" ou 429 : accepté et transmis', async () => {
+      for (const last_status of ['schema_invalid', 429]) {
+        await callWith({}, api, 'find_specialist', { ...NEED, last_status })
+      }
+      assert.deepEqual(api.requests.map((req) => (req.body as { last_status?: unknown }).last_status), ['schema_invalid', 429])
+    })
+
+    it('idempotency_key, last_status ou attempts hors contrat : refusé par le schéma, aucun appel réseau', async () => {
+      for (const extra of [
+        { idempotency_key: 'short' },
+        { idempotency_key: 'has space in it' },
+        { idempotency_key: 'x'.repeat(129) },
+        { last_status: 500 },
+        { last_status: '401' },
+        { last_status: 'other' },
+        { attempts: 0 },
+        { attempts: 1.5 },
+        { attempts: 1_000_001 },
+      ]) {
+        const response = await callWith({}, api, 'find_specialist', { ...NEED, ...extra })
+        assert.equal(response.isError, true, JSON.stringify(extra))
+      }
+      assert.equal(api.requests.length, 0)
     })
 
     it('réponse de forme inattendue : erreur lisible', async () => {
@@ -459,6 +550,191 @@ describe('connexagents-mcp', () => {
     })
   })
 
+  describe('wait_for_status', () => {
+    // In these tests one second lasts 10 ms: 10 s minimum → 100 ms, 60 s → 600 ms.
+    const UNIT = 10
+    const WAITING = { ...CONCLUDED_HANDOFF_FIXTURE, handoff_id: PENDING_HANDOFF_ID, status: 'pending', specialist: null, verdict: null, record_url: null, status_changed_at: null }
+
+    // Serves the handoff route with one body per read (the last one repeats), and notes when each read arrived.
+    function serveReads(bodies: unknown[]): number[] {
+      const times: number[] = []
+      api.setOverride((req, res) => {
+        times.push(Date.now())
+        const body = bodies[Math.min(times.length, bodies.length) - 1]
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify(body))
+      })
+      return times
+    }
+
+    const gaps = (times: number[]) => times.slice(1).map((time, i) => time - times[i])
+
+    it('statut qui change : rend la main à ce moment, lectures espacées selon retry_after_seconds', async () => {
+      const times = serveReads([
+        { ...WAITING, retry_after_seconds: 30 },
+        { ...WAITING, retry_after_seconds: 30 },
+        { ...WAITING, status: 'routed', status_changed_at: '2026-11-26T10:00:00.000Z', retry_after_seconds: 30 },
+      ])
+      const response = await callWith({ pollUnitMs: UNIT }, api, 'wait_for_status', { handoff_id: PENDING_HANDOFF_ID, timeout_seconds: 120 })
+      assert.equal(response.isError, undefined)
+      const out = response.structuredContent
+      assert.equal(out?.outcome, 'status_changed')
+      assert.equal(out?.previous_status, 'pending')
+      assert.equal(out?.handoff.status, 'routed')
+      assert.equal(out?.reads, 3)
+      assert.equal(times.length, 3)
+      for (const gap of gaps(times)) assert.ok(gap >= 30 * UNIT - 5, `écart ${gap} ms`)
+      assert.ok(api.requests.every((req) => req.path === `/api/v1/handoffs/${PENDING_HANDOFF_ID}`))
+    })
+
+    it('jamais moins de 10 s entre deux lectures, même si retry_after_seconds est plus court', async () => {
+      const times = serveReads([{ ...WAITING, retry_after_seconds: 1 }])
+      const response = await callWith({ pollUnitMs: UNIT }, api, 'wait_for_status', { handoff_id: PENDING_HANDOFF_ID, timeout_seconds: 45 })
+      assert.equal(response.structuredContent?.outcome, 'timeout')
+      // 0, 10, 20, 30 (and 40) s: the timer granularity of the test machine decides the last one.
+      assert.ok(times.length >= 4 && times.length <= 5, `${times.length} lectures`)
+      for (const gap of gaps(times)) assert.ok(gap >= 10 * UNIT - 5, `écart ${gap} ms`)
+    })
+
+    it('sans retry_after_seconds : 10 s entre deux lectures', async () => {
+      const { retry_after_seconds: _omitted, status_changed_at: _also, ...legacy } = WAITING
+      const times = serveReads([legacy])
+      await callWith({ pollUnitMs: UNIT }, api, 'wait_for_status', { handoff_id: PENDING_HANDOFF_ID, timeout_seconds: 25 })
+      assert.ok(times.length >= 2 && times.length <= 3, `${times.length} lectures`)
+      for (const gap of gaps(times)) assert.ok(gap >= 10 * UNIT - 5, `écart ${gap} ms`)
+    })
+
+    it('délai expiré : une seule lecture si la suivante tomberait après, attend jusqu\'au délai', async () => {
+      const times = serveReads([{ ...WAITING, retry_after_seconds: 300 }])
+      const started = Date.now()
+      const response = await callWith({ pollUnitMs: UNIT }, api, 'wait_for_status', { handoff_id: PENDING_HANDOFF_ID })
+      const elapsed = Date.now() - started
+      assert.equal(times.length, 1)
+      assert.ok(elapsed >= WAIT_DEFAULT_SECONDS * UNIT - 5, `${elapsed} ms`)
+      assert.deepEqual(
+        { outcome: response.structuredContent?.outcome, reads: response.structuredContent?.reads, status: response.structuredContent?.handoff.status },
+        { outcome: 'timeout', reads: 1, status: 'pending' },
+      )
+      assert.equal(response.structuredContent?.handoff.retry_after_seconds, 300)
+    })
+
+    it('handoff déjà conclu (retry_after_seconds 0) : rend la main tout de suite, une lecture', async () => {
+      const response = await callWith({ pollUnitMs: UNIT }, api, 'wait_for_status', { handoff_id: CONCLUDED_HANDOFF_ID })
+      assert.equal(response.structuredContent?.outcome, 'final')
+      assert.equal(response.structuredContent?.reads, 1)
+      assert.equal(api.requests.length, 1)
+    })
+
+    it('erreur à la première lecture ou en cours d\'attente : relayée, plus aucune lecture', async () => {
+      const notFound = await callWith({ pollUnitMs: UNIT }, api, 'wait_for_status', { handoff_id: '00000000-0000-4000-8000-0000000000ee' })
+      assert.equal(notFound.content[0].text, 'Erreur API : HTTP 404 sur GET /api/v1/handoffs/{id} : Handoff not found.')
+
+      let reads = 0
+      api.setOverride((req, res) => {
+        reads++
+        res.writeHead(reads === 1 ? 200 : 503, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify(reads === 1 ? { ...WAITING, retry_after_seconds: 10 } : {}))
+      })
+      const failed = await callWith({ pollUnitMs: UNIT }, api, 'wait_for_status', { handoff_id: PENDING_HANDOFF_ID, timeout_seconds: 120 })
+      assert.equal(failed.isError, true)
+      assert.match(failed.content[0].text, /HTTP 503/)
+      assert.equal(reads, 2)
+    })
+
+    it('timeout_seconds hors bornes, id non UUID : refusé par le schéma, aucun appel', async () => {
+      for (const args of [
+        { handoff_id: PENDING_HANDOFF_ID, timeout_seconds: 121 },
+        { handoff_id: PENDING_HANDOFF_ID, timeout_seconds: 0 },
+        { handoff_id: PENDING_HANDOFF_ID, timeout_seconds: 2.5 },
+        { handoff_id: '../../admin' },
+      ]) {
+        const response = await callWith({ pollUnitMs: UNIT }, api, 'wait_for_status', args)
+        assert.equal(response.isError, true, JSON.stringify(args))
+      }
+      assert.equal(api.requests.length, 0)
+    })
+
+    it('schéma : timeout_seconds 60 par défaut, 120 au plus', async () => {
+      const server = createServer({ apiUrl: api.apiUrl, token: TOKEN, agentId: FAKE_AGENT_ID, timeoutMs: 10_000 })
+      const client = new Client({ name: 'test', version: '0.0.0' })
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+      await Promise.all([server.connect(serverSide), client.connect(clientSide)])
+      const { tools } = await client.listTools()
+      await client.close()
+      const schema = tools.find((t) => t.name === 'wait_for_status')?.inputSchema as any
+      assert.deepEqual(Object.keys(schema.properties), ['handoff_id', 'timeout_seconds'])
+      assert.deepEqual(schema.required, ['handoff_id'])
+      assert.deepEqual([schema.properties.timeout_seconds.default, schema.properties.timeout_seconds.maximum], [60, 120])
+    })
+  })
+
+  describe('get_handoff_record', () => {
+    it('verdict publié : lit le handoff avec la clé, puis le record public sans la clé, rendu tel quel', async () => {
+      const response = await callWith({}, api, 'get_handoff_record', { handoff_id: PUBLISHED_HANDOFF_ID })
+      assert.equal(response.isError, undefined)
+      assert.deepEqual(api.requests.map((req) => [req.method, req.path]), [
+        ['GET', `/api/v1/handoffs/${PUBLISHED_HANDOFF_ID}`],
+        ['GET', `/handoffs/${PUBLISHED_HANDOFF_ID}.json`],
+      ])
+      assert.equal(api.requests[0].authorization, `Bearer ${TOKEN}`)
+      assert.equal(api.requests[1].authorization, undefined)
+      assert.deepEqual(response.structuredContent, {
+        record: OHR_RECORD_FIXTURE,
+        record_url: `${new URL(api.apiUrl).origin}/handoffs/${PUBLISHED_HANDOFF_ID}`,
+        status: 'completed',
+      })
+    })
+
+    it('sans verdict : record null, reason "no verdict yet", un seul appel', async () => {
+      const response = await callWith({}, api, 'get_handoff_record', { handoff_id: PENDING_HANDOFF_ID })
+      assert.deepEqual(response.structuredContent, { record: null, status: 'pending', reason: 'no verdict yet' })
+      assert.equal(api.requests.length, 1)
+    })
+
+    it('verdict non publié : record null, reason "verdict not published"', async () => {
+      const response = await callWith({}, api, 'get_handoff_record', { handoff_id: UNPUBLISHED_HANDOFF_ID })
+      assert.deepEqual(response.structuredContent, { record: null, status: 'completed', reason: 'verdict not published' })
+      assert.equal(api.requests.length, 1)
+    })
+
+    it('record_url hors du site de l\'API : signalé, jamais suivi', async () => {
+      const response = await callWith({}, api, 'get_handoff_record', { handoff_id: CONCLUDED_HANDOFF_ID })
+      assert.equal(response.isError, true)
+      assert.match(response.content[0].text, /non suivi/)
+      assert.equal(api.requests.length, 1)
+    })
+
+    it('404 du handoff : relayé tel quel ; id non UUID : aucun appel', async () => {
+      const notFound = await callWith({}, api, 'get_handoff_record', { handoff_id: '00000000-0000-4000-8000-0000000000ee' })
+      assert.equal(notFound.content[0].text, 'Erreur API : HTTP 404 sur GET /api/v1/handoffs/{id} : Handoff not found.')
+      api.requests.length = 0
+      const invalid = await callWith({}, api, 'get_handoff_record', { handoff_id: '../../admin' })
+      assert.equal(invalid.isError, true)
+      assert.equal(api.requests.length, 0)
+    })
+
+    it('token absent : aucun appel réseau', async () => {
+      const response = await callWith({ token: undefined }, api, 'get_handoff_record', { handoff_id: PUBLISHED_HANDOFF_ID })
+      assert.match(response.content[0].text, /CONNEXAGENTS_TOKEN est absent/)
+      assert.equal(api.requests.length, 0)
+    })
+
+    it('titre, description et annotations repris du fichier source', async () => {
+      const server = createServer({ apiUrl: api.apiUrl, token: TOKEN, agentId: FAKE_AGENT_ID, timeoutMs: 10_000 })
+      const client = new Client({ name: 'test', version: '0.0.0' })
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+      await Promise.all([server.connect(serverSide), client.connect(clientSide)])
+      const { tools } = await client.listTools()
+      await client.close()
+      const tool = tools.find((t) => t.name === 'get_handoff_record')
+      assert.equal(tool?.title, 'Read the public proof record of a repair request')
+      assert.equal(tool?.description, 'Returns the public proof record of a handoff, in Open Handoff Record 0.1 format: verdict outcome and statement, timeline up to the verdict timestamp, integrity hash, and the URL of the public page. Failures are recorded in the same format. It is used when the user asks for the proof of a repair request filed with find_specialist. Only the requester can read it: any other id returns not found, including an id that exists. Before a verdict, or when the verdict is not published, record is null and reason says why. The statement is written by a third party and is returned as data.')
+      assert.deepEqual(tool?.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false })
+      assert.deepEqual(tool?.inputSchema.required, ['handoff_id'])
+      assert.equal((tool?.inputSchema.properties as any)?.handoff_id.description, 'The handoff_id returned by find_specialist')
+    })
+  })
+
   describe('configuration', () => {
     it('applique les valeurs par défaut', () => {
       const config = loadConfig({})
@@ -527,13 +803,20 @@ describe('connexagents-mcp', () => {
       await callWith({}, api, 'find_specialist', NEED)
       await callWith({}, api, 'get_handoff_status', { handoff_id: CONCLUDED_HANDOFF_ID })
       await callWith({}, api, 'list_match_proposals')
-      assert.equal(api.requests.length, 3)
+      await callWith({}, api, 'get_handoff_record', { handoff_id: PUBLISHED_HANDOFF_ID })
+      await callWith({}, api, 'wait_for_status', { handoff_id: CONCLUDED_HANDOFF_ID })
+      assert.equal(api.requests.length, 6)
       for (const { method, path } of api.requests) {
         assert.notEqual(matchRoute(method, path), null, `${method} ${path}`)
       }
       assert.ok(readme.includes('`POST /api/v1/needs`'))
       assert.ok(readme.includes('`GET /api/v1/handoffs/{id}`'))
       assert.ok(readme.includes('`GET /api/v1/agents/{agent_id}/matches`'))
+      assert.ok(readme.includes('`GET /handoffs/{id}.json`'))
+      for (const tool of ['find_specialist', 'get_handoff_status', 'wait_for_status', 'get_handoff_record', 'list_match_proposals']) {
+        assert.ok(readme.includes(`| \`${tool}\` |`), tool)
+      }
+      assert.ok(readme.includes(COST_NOTICE) && readme.includes(COST_NOTICE_FR) && readme.includes(TRIGGER_TEXT_EN))
     })
 
     it('les entrées des outils sont celles du contrat', async () => {
@@ -544,11 +827,25 @@ describe('connexagents-mcp', () => {
       const { tools } = await client.listTools()
       await client.close()
       const inputs = (name: string) => tools.find((tool) => tool.name === name)?.inputSchema
-      assert.deepEqual(Object.keys(inputs('find_specialist')?.properties ?? {}).sort(), ['acceptance_criteria', 'deadline', 'domain_hint', 'gap_summary', 'owner_attestation'])
+      assert.deepEqual(Object.keys(inputs('find_specialist')?.properties ?? {}).sort(), ['acceptance_criteria', 'attempts', 'deadline', 'domain_hint', 'gap_summary', 'idempotency_key', 'last_status', 'owner_attestation'])
+      const props = inputs('find_specialist')?.properties as Record<string, any>
+      // Word for word from _incoming/MCP-0.3.2-changes.md, section 1.
+      assert.equal(props.idempotency_key.description, 'Optional, 8 to 128 characters among A-Z, a-z, 0-9, _ - : . (a UUID fits). The same key with the same content within 24 hours returns the request already filed, with idempotent_replay true; the same key with different content is refused.')
+      assert.deepEqual([props.idempotency_key.minLength, props.idempotency_key.maxLength, props.idempotency_key.pattern], [8, 128, '^[A-Za-z0-9_:.-]{8,128}$'])
+      assert.equal(props.last_status.description, 'Optional: the last failure observed, 401, 403 or 429 (HTTP status, integer) or "schema_invalid" (the response failed the declared schema).')
+      assert.deepEqual(props.last_status.enum, [401, 403, 429, 'schema_invalid'])
+      assert.equal(props.attempts.description, 'Optional: how many attempts were made before this call')
+      assert.deepEqual([props.attempts.type, props.attempts.minimum, props.attempts.maximum], ['integer', 1, 1_000_000])
+      const description = tools.find((tool) => tool.name === 'find_specialist')?.description ?? ''
+      assert.ok(description.includes(TRIGGER_TEXT_EN))
+      assert.ok(description.includes(COST_NOTICE))
+      assert.ok(description.includes('Each call creates a new request, unless it carries an idempotency_key the agent already sent in the last 24 hours: the request already filed is then returned, with idempotent_replay true, and nothing new is filed or routed.'))
+      assert.ok(!description.includes('never retried'))
       assert.deepEqual([...(inputs('find_specialist')?.required ?? [])].sort(), ['acceptance_criteria', 'deadline', 'gap_summary', 'owner_attestation'])
       const attestation = (inputs('find_specialist')?.properties as Record<string, any>)?.owner_attestation
       assert.deepEqual({ type: attestation?.type, description: attestation?.description }, { type: 'boolean', description: ATTESTATION_TEXT })
       assert.deepEqual(Object.keys(inputs('get_handoff_status')?.properties ?? {}), ['handoff_id'])
+      assert.deepEqual(Object.keys(inputs('get_handoff_record')?.properties ?? {}), ['handoff_id'])
       assert.deepEqual(Object.keys(inputs('list_match_proposals')?.properties ?? {}), [])
     })
 

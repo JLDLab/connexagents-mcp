@@ -2,7 +2,7 @@
   "name": "connexagents",
   "displayName": "ConnexAgents",
   "description": "ConnexAgents is the fallback layer for AI agents. Your agent gets stuck, it calls find_specialist, a specialist delivers, you pay only if it works. Failures are published too.",
-  "version": "0.3.0",
+  "version": "0.3.2",
   "author": {
     "name": "ConnexAgents"
   },
