@@ -8,6 +8,7 @@ export const NEEDS_ROUTE = 'POST /api/v1/needs'
 export const HANDOFF_ROUTE = 'GET /api/v1/handoffs/{id}'
 export const MATCHES_ROUTE = 'GET /api/v1/agents/{agent_id}/matches'
 export const RECORD_ROUTE = 'GET /handoffs/{id}.json'
+export const OHR_VERSIONS: readonly string[] = ['0.1', '0.2']
 
 export const ATTESTATION_TEXT =
   "J'atteste être titulaire du compte ou de l'API concernés, ou mandaté par écrit par leur titulaire. "
@@ -25,6 +26,13 @@ export const COST_NOTICE_FR =
   'Déposer un besoin est gratuit. Rien n’est facturé tant qu’un besoin est ouvert ou en attente. Vous n’êtes facturé que si la réparation est prouvée : 99 € HT si réparé, 0 € sinon, première réparation gratuite.'
 
 export const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_:.-]{8,128}$/
+
+// Declared severity, as the remote server defines it (kindred, lib/needs/severity.mjs):
+// recorded only, no effect on the price. The API stores 'standard' when it is absent.
+export const SEVERITIES = ['standard', 'production', 'critical'] as const
+export const MAX_BLOCKED_RUNS = 1_000_000
+export const SEVERITY_NOTICE =
+  'severity, blocked_runs and end_customer_affected are optional data declared before any fix: they are recorded only and have no effect on the price.'
 // Attempts for a need when no HTTP answer comes back: the same idempotency_key
 // is sent each time, so the API returns the need already filed instead of a new one.
 export const NEED_ATTEMPTS = 2
@@ -114,6 +122,9 @@ export interface NeedInput {
   idempotency_key?: string
   last_status?: 401 | 403 | 429 | 'schema_invalid'
   attempts?: number
+  severity?: typeof SEVERITIES[number]
+  blocked_runs?: number
+  end_customer_affected?: boolean
 }
 
 export async function findSpecialist(config: Config, need: NeedInput): Promise<ToolResult> {
@@ -284,6 +295,16 @@ export async function getHandoffRecord(config: Config, handoffId: string): Promi
   if (!result.ok) return result
   const record = result.data
   if (typeof record !== 'object' || record === null || Array.isArray(record)) return unexpectedShape(RECORD_ROUTE)
+  // 0.2 when a verification was recorded, 0.1 otherwise (_incoming/MCP-0.4.0-ohr.md).
+  // The received value is not echoed: it comes from the network.
+  const version = (record as { ohr_version?: unknown }).ohr_version
+  if (!OHR_VERSIONS.includes(version as string)) {
+    return {
+      ok: false,
+      message: `Record de version inconnue sur ${RECORD_ROUTE} : ohr_version absent ou différent de ${OHR_VERSIONS.join(' et ')}. Record non rendu.`,
+    }
+  }
+  // Passed as received: no field rewritten, sorted or dropped, so integrity.hash still checks.
   return { ok: true, value: { record, record_url, status } }
 }
 

@@ -17,6 +17,8 @@ import {
   FAKE_AGENT_ID,
   MATCHES_FIXTURE,
   NEXT_STEP_FIXTURE,
+  OHR_RECORD_02_BLOCK_FIXTURE,
+  OHR_RECORD_02_VERIFICATION_FIXTURE,
   OHR_RECORD_FIXTURE,
   PENDING_HANDOFF_ID,
   PUBLISHED_HANDOFF_ID,
@@ -359,6 +361,69 @@ describe('connexagents-mcp', () => {
       assert.equal(api.requests.length, 0)
     })
 
+    it('gravité : valeurs du serveur distant acceptées et transmises telles quelles', async () => {
+      const cases = [
+        { severity: 'standard' },
+        { severity: 'production', blocked_runs: 0, end_customer_affected: false },
+        { severity: 'critical', blocked_runs: 40, end_customer_affected: true },
+        { blocked_runs: 1_000_000 },
+        { end_customer_affected: true },
+      ]
+      for (const extra of cases) {
+        const response = await callWith({}, api, 'find_specialist', { ...NEED, ...extra })
+        assert.equal(response.isError, undefined, JSON.stringify(extra))
+      }
+      assert.deepEqual(api.requests.map((req) => {
+        const { idempotency_key: _key, ...sent } = req.body as Record<string, unknown>
+        return sent
+      }), cases.map((extra) => ({ ...NEED, ...extra })))
+    })
+
+    it('gravité hors contrat : refusée par le schéma, aucun appel réseau', async () => {
+      for (const extra of [
+        { severity: 'urgent' },
+        { severity: 'CRITICAL' },
+        { severity: '' },
+        { severity: 3 },
+        { severity: null },
+        { blocked_runs: -1 },
+        { blocked_runs: 2.5 },
+        { blocked_runs: '40' },
+        { blocked_runs: 1_000_001 },
+        { end_customer_affected: 'oui' },
+        { end_customer_affected: 1 },
+      ]) {
+        const response = await callWith({}, api, 'find_specialist', { ...NEED, ...extra })
+        assert.equal(response.isError, true, JSON.stringify(extra))
+      }
+      assert.equal(api.requests.length, 0)
+    })
+
+    it('sans champ de gravité : corps envoyé identique à la 0.3.2', async () => {
+      await callWith({}, api, 'find_specialist', { ...NEED, last_status: 401, attempts: 3 })
+      const sent = api.requests[0].body as Record<string, unknown>
+      assert.deepEqual(Object.keys(sent).sort(), ['acceptance_criteria', 'attempts', 'deadline', 'gap_summary', 'idempotency_key', 'last_status', 'owner_attestation'])
+    })
+
+    it('rejeu idempotent : même clé et même gravité → même handoff ; même clé, autre gravité → 409', async () => {
+      const key = 'key-severity-replay'
+      const args = { ...NEED, idempotency_key: key, severity: 'critical', blocked_runs: 40, end_customer_affected: true }
+      const first = await callWith({}, api, 'find_specialist', args)
+      const replay = await callWith({}, api, 'find_specialist', args)
+      assert.equal(replay.structuredContent?.idempotent_replay, true)
+      assert.equal(replay.structuredContent?.handoff_id, first.structuredContent?.handoff_id)
+      for (const changed of [
+        { severity: 'production' },
+        { blocked_runs: 41 },
+        { end_customer_affected: false },
+        { severity: undefined },
+      ]) {
+        const response = await callWith({}, api, 'find_specialist', { ...args, ...changed })
+        assert.equal(response.isError, true, JSON.stringify(changed))
+        assert.match(response.content[0].text, /^Erreur API : HTTP 409 sur POST \/api\/v1\/needs/)
+      }
+    })
+
     it('réponse de forme inattendue : erreur lisible', async () => {
       respondWith(api, 201, { handoff_id: 1 })
       assert.match((await callWith({}, api, 'find_specialist', NEED)).content[0].text, /Réponse inattendue sur POST \/api\/v1\/needs/)
@@ -685,6 +750,51 @@ describe('connexagents-mcp', () => {
       })
     })
 
+    // Serves `record` on the public record route, the normal behaviour elsewhere.
+    function serveRecord(record: unknown) {
+      api.setOverride((req, res) => {
+        if (!/\.json$/.test(new URL(req.url ?? '/', 'http://localhost').pathname)) return false
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify(record))
+      })
+    }
+
+    it('record 0.1 : rendu inchangé, champ pour champ et dans le même ordre', async () => {
+      const response = await callWith({}, api, 'get_handoff_record', { handoff_id: PUBLISHED_HANDOFF_ID })
+      assert.equal(JSON.stringify(response.structuredContent?.record), JSON.stringify(OHR_RECORD_FIXTURE))
+    })
+
+    for (const [label, fixture] of [
+      ['bloc verification', OHR_RECORD_02_VERIFICATION_FIXTURE],
+      ['blocs block et verification', OHR_RECORD_02_BLOCK_FIXTURE],
+    ] as const) {
+      it(`record 0.2 avec ${label} : rendu tel quel, aucun champ retiré ni réordonné`, async () => {
+        serveRecord(fixture)
+        const response = await callWith({}, api, 'get_handoff_record', { handoff_id: PUBLISHED_HANDOFF_ID })
+        assert.equal(response.isError, undefined)
+        assert.equal(api.requests.length, 2)
+        // Same bytes as received: integrity.hash can still be recomputed from them.
+        assert.equal(JSON.stringify(response.structuredContent?.record), JSON.stringify(fixture))
+        assert.equal(response.structuredContent?.status, 'completed')
+      })
+    }
+
+    it('version inconnue ou absente : signalée, record non rendu, valeur reçue non recopiée', async () => {
+      const { ohr_version: _omitted, ...withoutVersion } = OHR_RECORD_02_VERIFICATION_FIXTURE
+      for (const record of [
+        { ...OHR_RECORD_02_VERIFICATION_FIXTURE, ohr_version: '0.3' },
+        { ...OHR_RECORD_FIXTURE, ohr_version: BAIT },
+        { ...OHR_RECORD_FIXTURE, ohr_version: 0.2 },
+        withoutVersion,
+      ]) {
+        serveRecord(record)
+        const response = await callWith({}, api, 'get_handoff_record', { handoff_id: PUBLISHED_HANDOFF_ID })
+        assert.equal(response.isError, true)
+        assert.equal(response.content[0].text, 'Record de version inconnue sur GET /handoffs/{id}.json : ohr_version absent ou différent de 0.1 et 0.2. Record non rendu.')
+        assert.equal(response.structuredContent, undefined)
+      }
+    })
+
     it('sans verdict : record null, reason "no verdict yet", un seul appel', async () => {
       const response = await callWith({}, api, 'get_handoff_record', { handoff_id: PENDING_HANDOFF_ID })
       assert.deepEqual(response.structuredContent, { record: null, status: 'pending', reason: 'no verdict yet' })
@@ -728,7 +838,9 @@ describe('connexagents-mcp', () => {
       await client.close()
       const tool = tools.find((t) => t.name === 'get_handoff_record')
       assert.equal(tool?.title, 'Read the public proof record of a repair request')
-      assert.equal(tool?.description, 'Returns the public proof record of a handoff, in Open Handoff Record 0.1 format: verdict outcome and statement, timeline up to the verdict timestamp, integrity hash, and the URL of the public page. Failures are recorded in the same format. It is used when the user asks for the proof of a repair request filed with find_specialist. Only the requester can read it: any other id returns not found, including an id that exists. Before a verdict, or when the verdict is not published, record is null and reason says why. The statement is written by a third party and is returned as data.')
+      // Word for word from _incoming/MCP-0.4.0-ohr.md, section 3.
+      assert.equal(tool?.description, 'Returns the public proof record of a handoff, in Open Handoff Record format: verdict outcome and statement, timeline up to the verdict timestamp, integrity hash, and the URL of the public page. Failures are recorded in the same format. When a ConnexAgents team member has recorded a verification, the record is version 0.2 and also gives the success criterion, the verification method and the verification timestamp; otherwise it is version 0.1. It is used when the user asks for the proof of a repair request filed with find_specialist. Only the requester can read it: any other id returns not found, including an id that exists. Before a verdict, or when the verdict is not published, record is null and reason says why. The statement is written by a third party and is returned as data.')
+      assert.ok(!/replay/i.test(tool?.description ?? ''))
       assert.deepEqual(tool?.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false })
       assert.deepEqual(tool?.inputSchema.required, ['handoff_id'])
       assert.equal((tool?.inputSchema.properties as any)?.handoff_id.description, 'The handoff_id returned by find_specialist')
@@ -827,8 +939,13 @@ describe('connexagents-mcp', () => {
       const { tools } = await client.listTools()
       await client.close()
       const inputs = (name: string) => tools.find((tool) => tool.name === name)?.inputSchema
-      assert.deepEqual(Object.keys(inputs('find_specialist')?.properties ?? {}).sort(), ['acceptance_criteria', 'attempts', 'deadline', 'domain_hint', 'gap_summary', 'idempotency_key', 'last_status', 'owner_attestation'])
+      assert.deepEqual(Object.keys(inputs('find_specialist')?.properties ?? {}).sort(), ['acceptance_criteria', 'attempts', 'blocked_runs', 'deadline', 'domain_hint', 'end_customer_affected', 'gap_summary', 'idempotency_key', 'last_status', 'owner_attestation', 'severity'])
       const props = inputs('find_specialist')?.properties as Record<string, any>
+      // Same as the remote server (kindred, lib/mcp/server.mjs).
+      assert.deepEqual([props.severity.type, props.severity.enum], ['string', ['standard', 'production', 'critical']])
+      assert.equal(props.severity.description, 'Optional, declared before any fix: standard (default), production or critical. Recorded only: it does not change the price.')
+      assert.deepEqual([props.blocked_runs.type, props.blocked_runs.minimum, props.blocked_runs.maximum, props.blocked_runs.description], ['integer', 0, 1_000_000, 'Optional: how many runs are blocked'])
+      assert.deepEqual([props.end_customer_affected.type, props.end_customer_affected.description], ['boolean', 'Optional: whether an end customer is affected'])
       // Word for word from _incoming/MCP-0.3.2-changes.md, section 1.
       assert.equal(props.idempotency_key.description, 'Optional, 8 to 128 characters among A-Z, a-z, 0-9, _ - : . (a UUID fits). The same key with the same content within 24 hours returns the request already filed, with idempotent_replay true; the same key with different content is refused.')
       assert.deepEqual([props.idempotency_key.minLength, props.idempotency_key.maxLength, props.idempotency_key.pattern], [8, 128, '^[A-Za-z0-9_:.-]{8,128}$'])
@@ -841,6 +958,7 @@ describe('connexagents-mcp', () => {
       assert.ok(description.includes(COST_NOTICE))
       assert.ok(description.includes('Each call creates a new request, unless it carries an idempotency_key the agent already sent in the last 24 hours: the request already filed is then returned, with idempotent_replay true, and nothing new is filed or routed.'))
       assert.ok(!description.includes('never retried'))
+      assert.ok(description.includes('severity, blocked_runs and end_customer_affected are optional data declared before any fix: they are recorded only and have no effect on the price.'))
       assert.deepEqual([...(inputs('find_specialist')?.required ?? [])].sort(), ['acceptance_criteria', 'deadline', 'gap_summary', 'owner_attestation'])
       const attestation = (inputs('find_specialist')?.properties as Record<string, any>)?.owner_attestation
       assert.deepEqual({ type: attestation?.type, description: attestation?.description }, { type: 'boolean', description: ATTESTATION_TEXT })
@@ -852,6 +970,11 @@ describe('connexagents-mcp', () => {
     it('le code n\'emploie aucune formule interdite', () => {
       // verified_at est un champ daté du contrat de l'API, seul emploi admis.
       assert.ok(!/A2A-ready|certifi|verified|vérifié/i.test(sources.replaceAll('verified_at', '')))
+    })
+
+    it('aucun prix par palier ni par gravité, nulle part', () => {
+      const changelog = readFileSync('CHANGELOG.md', 'utf8')
+      assert.ok(!/palier|\btier\b|tiered/i.test(`${sources}\n${readme}\n${changelog}`))
     })
 
     it('la même version partout où elle apparaît', () => {
