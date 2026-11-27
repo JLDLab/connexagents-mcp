@@ -98,6 +98,47 @@ export const OHR_RECORD_FIXTURE = {
   integrity: { hash: 'sha256:0000000000000000000000000000000000000000000000000000000000000000' },
 }
 
+// Open Handoff Record 0.2: a verification was recorded. Fields in the order the
+// API sends them (_incoming/MCP-0.4.0-ohr.md, section 2). Fictional values.
+export const OHR_RECORD_02_VERIFICATION_FIXTURE = {
+  ohr_version: '0.2',
+  record_id: OHR_RECORD_FIXTURE.record_id,
+  reference: OHR_RECORD_FIXTURE.reference,
+  issuer: OHR_RECORD_FIXTURE.issuer,
+  requester_agent: OHR_RECORD_FIXTURE.requester_agent,
+  specialist_agent: OHR_RECORD_FIXTURE.specialist_agent,
+  timeline: OHR_RECORD_FIXTURE.timeline,
+  verdict: { outcome: 'success', statement: 'The same call returns 200' },
+  verification: {
+    criterion: { type: 'http_2xx', statement: 'After the fix, the same call returns an HTTP 2xx status.' },
+    method: 'issuer_confirmation',
+    checked_at: '2026-10-21T09:00:00.000Z',
+    result: 'pass',
+    observed_status: 200,
+  },
+  integrity: { hash: 'sha256:1111111111111111111111111111111111111111111111111111111111111111' },
+}
+
+// Open Handoff Record 0.2 with the optional block, between verdict and verification.
+export const OHR_RECORD_02_BLOCK_FIXTURE = {
+  ohr_version: '0.2',
+  record_id: OHR_RECORD_FIXTURE.record_id,
+  reference: OHR_RECORD_FIXTURE.reference,
+  issuer: OHR_RECORD_FIXTURE.issuer,
+  requester_agent: OHR_RECORD_FIXTURE.requester_agent,
+  specialist_agent: OHR_RECORD_FIXTURE.specialist_agent,
+  timeline: OHR_RECORD_FIXTURE.timeline,
+  verdict: { outcome: 'failure', statement: 'The same call still returns 401' },
+  block: { http_status: 401, auth_scheme: 'oauth2', observed_at: '2026-10-20T08:00:00.000Z' },
+  verification: {
+    criterion: { type: 'http_2xx', statement: 'After the fix, the same call returns an HTTP 2xx status.' },
+    method: 'issuer_confirmation',
+    checked_at: '2026-10-21T09:00:00.000Z',
+    result: 'fail',
+  },
+  integrity: { hash: 'sha256:2222222222222222222222222222222222222222222222222222222222222222' },
+}
+
 function concludedAs(handoffId: string, recordUrl: string | null) {
   return { ...CONCLUDED_HANDOFF_FIXTURE, handoff_id: handoffId, record_url: recordUrl }
 }

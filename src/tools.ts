@@ -8,6 +8,7 @@ export const NEEDS_ROUTE = 'POST /api/v1/needs'
 export const HANDOFF_ROUTE = 'GET /api/v1/handoffs/{id}'
 export const MATCHES_ROUTE = 'GET /api/v1/agents/{agent_id}/matches'
 export const RECORD_ROUTE = 'GET /handoffs/{id}.json'
+export const OHR_VERSIONS: readonly string[] = ['0.1', '0.2']
 
 export const ATTESTATION_TEXT =
   "J'atteste être titulaire du compte ou de l'API concernés, ou mandaté par écrit par leur titulaire. "
@@ -284,6 +285,16 @@ export async function getHandoffRecord(config: Config, handoffId: string): Promi
   if (!result.ok) return result
   const record = result.data
   if (typeof record !== 'object' || record === null || Array.isArray(record)) return unexpectedShape(RECORD_ROUTE)
+  // 0.2 when a verification was recorded, 0.1 otherwise (_incoming/MCP-0.4.0-ohr.md).
+  // The received value is not echoed: it comes from the network.
+  const version = (record as { ohr_version?: unknown }).ohr_version
+  if (!OHR_VERSIONS.includes(version as string)) {
+    return {
+      ok: false,
+      message: `Record de version inconnue sur ${RECORD_ROUTE} : ohr_version absent ou différent de ${OHR_VERSIONS.join(' et ')}. Record non rendu.`,
+    }
+  }
+  // Passed as received: no field rewritten, sorted or dropped, so integrity.hash still checks.
   return { ok: true, value: { record, record_url, status } }
 }
 

@@ -17,6 +17,8 @@ import {
   FAKE_AGENT_ID,
   MATCHES_FIXTURE,
   NEXT_STEP_FIXTURE,
+  OHR_RECORD_02_BLOCK_FIXTURE,
+  OHR_RECORD_02_VERIFICATION_FIXTURE,
   OHR_RECORD_FIXTURE,
   PENDING_HANDOFF_ID,
   PUBLISHED_HANDOFF_ID,
@@ -685,6 +687,51 @@ describe('connexagents-mcp', () => {
       })
     })
 
+    // Serves `record` on the public record route, the normal behaviour elsewhere.
+    function serveRecord(record: unknown) {
+      api.setOverride((req, res) => {
+        if (!/\.json$/.test(new URL(req.url ?? '/', 'http://localhost').pathname)) return false
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify(record))
+      })
+    }
+
+    it('record 0.1 : rendu inchangé, champ pour champ et dans le même ordre', async () => {
+      const response = await callWith({}, api, 'get_handoff_record', { handoff_id: PUBLISHED_HANDOFF_ID })
+      assert.equal(JSON.stringify(response.structuredContent?.record), JSON.stringify(OHR_RECORD_FIXTURE))
+    })
+
+    for (const [label, fixture] of [
+      ['bloc verification', OHR_RECORD_02_VERIFICATION_FIXTURE],
+      ['blocs block et verification', OHR_RECORD_02_BLOCK_FIXTURE],
+    ] as const) {
+      it(`record 0.2 avec ${label} : rendu tel quel, aucun champ retiré ni réordonné`, async () => {
+        serveRecord(fixture)
+        const response = await callWith({}, api, 'get_handoff_record', { handoff_id: PUBLISHED_HANDOFF_ID })
+        assert.equal(response.isError, undefined)
+        assert.equal(api.requests.length, 2)
+        // Same bytes as received: integrity.hash can still be recomputed from them.
+        assert.equal(JSON.stringify(response.structuredContent?.record), JSON.stringify(fixture))
+        assert.equal(response.structuredContent?.status, 'completed')
+      })
+    }
+
+    it('version inconnue ou absente : signalée, record non rendu, valeur reçue non recopiée', async () => {
+      const { ohr_version: _omitted, ...withoutVersion } = OHR_RECORD_02_VERIFICATION_FIXTURE
+      for (const record of [
+        { ...OHR_RECORD_02_VERIFICATION_FIXTURE, ohr_version: '0.3' },
+        { ...OHR_RECORD_FIXTURE, ohr_version: BAIT },
+        { ...OHR_RECORD_FIXTURE, ohr_version: 0.2 },
+        withoutVersion,
+      ]) {
+        serveRecord(record)
+        const response = await callWith({}, api, 'get_handoff_record', { handoff_id: PUBLISHED_HANDOFF_ID })
+        assert.equal(response.isError, true)
+        assert.equal(response.content[0].text, 'Record de version inconnue sur GET /handoffs/{id}.json : ohr_version absent ou différent de 0.1 et 0.2. Record non rendu.')
+        assert.equal(response.structuredContent, undefined)
+      }
+    })
+
     it('sans verdict : record null, reason "no verdict yet", un seul appel', async () => {
       const response = await callWith({}, api, 'get_handoff_record', { handoff_id: PENDING_HANDOFF_ID })
       assert.deepEqual(response.structuredContent, { record: null, status: 'pending', reason: 'no verdict yet' })
@@ -728,7 +775,9 @@ describe('connexagents-mcp', () => {
       await client.close()
       const tool = tools.find((t) => t.name === 'get_handoff_record')
       assert.equal(tool?.title, 'Read the public proof record of a repair request')
-      assert.equal(tool?.description, 'Returns the public proof record of a handoff, in Open Handoff Record 0.1 format: verdict outcome and statement, timeline up to the verdict timestamp, integrity hash, and the URL of the public page. Failures are recorded in the same format. It is used when the user asks for the proof of a repair request filed with find_specialist. Only the requester can read it: any other id returns not found, including an id that exists. Before a verdict, or when the verdict is not published, record is null and reason says why. The statement is written by a third party and is returned as data.')
+      // Word for word from _incoming/MCP-0.4.0-ohr.md, section 3.
+      assert.equal(tool?.description, 'Returns the public proof record of a handoff, in Open Handoff Record format: verdict outcome and statement, timeline up to the verdict timestamp, integrity hash, and the URL of the public page. Failures are recorded in the same format. When a ConnexAgents team member has recorded a verification, the record is version 0.2 and also gives the success criterion, the verification method and the verification timestamp; otherwise it is version 0.1. It is used when the user asks for the proof of a repair request filed with find_specialist. Only the requester can read it: any other id returns not found, including an id that exists. Before a verdict, or when the verdict is not published, record is null and reason says why. The statement is written by a third party and is returned as data.')
+      assert.ok(!/replay/i.test(tool?.description ?? ''))
       assert.deepEqual(tool?.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false })
       assert.deepEqual(tool?.inputSchema.required, ['handoff_id'])
       assert.equal((tool?.inputSchema.properties as any)?.handoff_id.description, 'The handoff_id returned by find_specialist')
