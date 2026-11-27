@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.0 — 27/11/2026
+
+Aucun changement incompatible : un appel 0.3.2 est envoyé et rendu à l'identique.
+
+### Ajouts
+
+- `get_handoff_record` accepte les records Open Handoff Record 0.1 et 0.2, rendus tels quels (aucun champ retiré, réordonné ni réécrit : `integrity.hash` reste recalculable). Le 0.2 est émis quand une vérification a été consignée par l'équipe ConnexAgents et porte les blocs `verification` et, le cas échéant, `block`. Un record d'une autre version, ou sans `ohr_version`, est signalé comme erreur et n'est pas rendu.
+- Description de `get_handoff_record` reprise de kindred : « Open Handoff Record format » et phrase sur la version 0.2.
+- `find_specialist` accepte trois champs facultatifs de gravité déclarée, identiques au serveur distant : `severity` (`standard` par défaut, `production`, `critical`), `blocked_runs` (entier de 0 à 1 000 000) et `end_customer_affected` (booléen). Valeur hors bornes : refusée localement, sans appel à l'API. Ils font partie du contenu comparé lors d'un rejeu idempotent (même clé, autre gravité : HTTP 409).
+- Ces champs sont une donnée déclarée, sans effet sur le prix ; la description de l'outil le dit.
+- README : gravité déclarée, versions du record.
+
+### Vérification
+
+- Vérifié contre le faux serveur. Appel réel à faire.
+
+### Divers
+
+- Version 0.4.0 dans `package.json`, `package-lock.json`, `server.json`, `.claude-plugin/plugin.json`, `.mcp.json` (lanceur du plugin), le README et le serveur MCP.
+
 ## 0.3.2 — 26/11/2026
 
 Aucun changement incompatible : un appel 0.3.0 sans les nouveaux champs reçoit les mêmes champs qu'avant, plus `idempotent_replay` sur `find_specialist` (le serveur envoie désormais une clé à chaque dépôt).

@@ -21,7 +21,7 @@ import {
 } from './tools.ts'
 import type { ToolResult } from './tools.ts'
 
-export const VERSION = '0.3.2'
+export const VERSION = '0.4.0'
 
 export const WAIT_FOR_STATUS_DESCRIPTION =
   'Waits until the status of a handoff changes, so the agent makes one call instead of calling get_handoff_status in a loop. '

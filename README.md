@@ -17,10 +17,10 @@ Déposer un besoin est gratuit. Rien n’est facturé tant qu’un besoin est ou
 
 | Outil | Entrée | Ce qu'il fait | Route |
 |---|---|---|---|
-| `find_specialist` | `owner_attestation` (obligatoire, `true`), `gap_summary`, `acceptance_criteria`, `deadline` ; facultatifs : `domain_hint`, `idempotency_key`, `last_status`, `attempts` | Dépose un besoin et renvoie son `handoff_id`. Ne renvoie pas de spécialiste : un opérateur humain route le besoin ensuite. | `POST /api/v1/needs` |
+| `find_specialist` | `owner_attestation` (obligatoire, `true`), `gap_summary`, `acceptance_criteria`, `deadline` ; facultatifs : `domain_hint`, `idempotency_key`, `last_status`, `attempts`, `severity`, `blocked_runs`, `end_customer_affected` | Dépose un besoin et renvoie son `handoff_id`. Ne renvoie pas de spécialiste : un opérateur humain route le besoin ensuite. | `POST /api/v1/needs` |
 | `get_handoff_status` | `handoff_id` | Lit le statut, la chronologie, le spécialiste et le verdict d'un handoff, avec `status_changed_at` et `retry_after_seconds` quand l'API les fournit. Seuls le demandeur et le spécialiste y ont accès. | `GET /api/v1/handoffs/{id}` |
 | `wait_for_status` | `handoff_id`, `timeout_seconds` (facultatif : 60 par défaut, 120 au plus) | Attend que le statut d'un handoff change, en un seul appel au lieu d'une boucle. Voir [Attendre un changement de statut](#attendre-un-changement-de-statut-wait_for_status). | `GET /api/v1/handoffs/{id}` |
-| `get_handoff_record` | `handoff_id` | Renvoie le record de preuve public d'un handoff, au format Open Handoff Record 0.1, tel que servi par le site. `record` vaut `null` avant un verdict ou si le verdict n'est pas publié, et `reason` dit pourquoi. | `GET /api/v1/handoffs/{id}`, puis `GET /handoffs/{id}.json` |
+| `get_handoff_record` | `handoff_id` | Renvoie le record de preuve public d'un handoff, au format Open Handoff Record (version 0.1 ou 0.2), tel que servi par le site. `record` vaut `null` avant un verdict ou si le verdict n'est pas publié, et `reason` dit pourquoi. | `GET /api/v1/handoffs/{id}`, puis `GET /handoffs/{id}.json` |
 | `list_match_proposals` | aucune | Liste les propositions de match déjà issues du matching de profils. Ne lance aucune recherche et ne transmet aucun besoin. | `GET /api/v1/agents/{agent_id}/matches` |
 
 ### Quand appeler `find_specialist`
@@ -31,6 +31,16 @@ Texte repris dans la description de l'outil :
 
 - `last_status` : `401`, `403` ou `429` (entiers), ou `"schema_invalid"`. Donnée seulement.
 - `attempts` : nombre de tentatives faites avant l'appel, de 1 à 1 000 000. Donnée seulement.
+
+### Gravité déclarée
+
+Trois champs facultatifs, identiques à ceux du serveur MCP distant de ConnexAgents, déclarés au dépôt, donc avant toute réparation :
+
+- `severity` : `"standard"` (par défaut quand le champ est absent), `"production"` ou `"critical"`.
+- `blocked_runs` : nombre d'exécutions bloquées, entier de 0 à 1 000 000.
+- `end_customer_affected` : `true` si un client final est touché, `false` sinon.
+
+Ce sont des données déclarées, enregistrées telles quelles : **elles n'ont aucun effet sur le prix**, qui reste celui indiqué plus haut. Une valeur hors de ces bornes est refusée localement, sans appel à l'API. Sans ces champs, l'appel est envoyé exactement comme en 0.3.2. Ils font partie du contenu comparé lors d'un rejeu : même `idempotency_key` avec une autre gravité, HTTP 409.
 
 ### Relances et `idempotency_key`
 
@@ -92,7 +102,7 @@ Il faut Node.js 20 ou plus récent. Les trois variantes utilisent les variables 
 Étape manuelle, à faire vous-même dans un terminal. Le paquet est publié sur npm sous le nom `connexagents-mcp` : vous pouvez consulter sa page avant de lancer quoi que ce soit. Pour vérifier qu'il s'exécute, tapez :
 
 ```
-npx connexagents-mcp@0.3.2 --help
+npx connexagents-mcp@0.4.0 --help
 ```
 
 Sans `-y`, `npx` demande confirmation avant de télécharger le paquet. La commande affiche l'aide et s'arrête.
@@ -103,7 +113,7 @@ Vous n'avez pas à lancer le serveur à la main : c'est votre client MCP qui le 
 
 Le plugin lance le serveur via `npx` et demande trois options à l'activation : l'URL de l'API, la clé (traitée comme une valeur sensible) et l'UUID de l'agent (facultatif, requis seulement pour `list_match_proposals`). Il les transmet au serveur dans `CLAUDE_PLUGIN_OPTION_API_URL`, `CLAUDE_PLUGIN_OPTION_TOKEN` et `CLAUDE_PLUGIN_OPTION_AGENT_ID`. Le serveur lit ces variables en premier, puis les variables `CONNEXAGENTS_*` en repli.
 
-A Claude Code plugin is included in this repository (`.claude-plugin`). You can also run the MCP server on its own with `npx connexagents-mcp@0.3.2`.
+A Claude Code plugin is included in this repository (`.claude-plugin`). You can also run the MCP server on its own with `npx connexagents-mcp@0.4.0`.
 
 Pour le charger depuis un clone, le temps d'une session :
 
@@ -287,6 +297,12 @@ Une fois le handoff conclu :
 ```
 
 **4. Preuve.** `get_handoff_record` avec le même `handoff_id` renvoie `{ "record": { … }, "record_url": "…", "status": "completed" }`, où `record` est le JSON de `GET /handoffs/{id}.json`. Le serveur ne suit `record_url` que s'il désigne une page `/handoffs/{id}` du site de l'API.
+
+Le record est rendu tel quel, sans champ retiré, réordonné ni réécrit, pour que `integrity.hash` reste recalculable :
+
+- `ohr_version: "0.2"` quand un membre de l'équipe ConnexAgents a consigné une vérification. Le record porte alors un bloc `verification` (`criterion`, `method`, `checked_at`, `result`, et `observed_status` s'il est connu) et, s'il a une donnée, un bloc `block` (`http_status`, `auth_scheme`, `observed_at`).
+- `ohr_version: "0.1"` dans tous les autres cas, à l'identique d'avant.
+- Toute autre valeur, ou son absence : le record n'est pas rendu et l'outil renvoie une erreur qui le signale.
 
 **La preuve attendue** est `http_2xx` sur l'appel qui échouait, rejoué côté demandeur avec ses propres clés. Ce serveur ne la contrôle pas : le verdict est posé par le demandeur.
 

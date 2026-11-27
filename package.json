@@ -1,6 +1,6 @@
 {
   "name": "connexagents-mcp",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "description": "ConnexAgents is the fallback layer for AI agents. Your agent gets stuck, it calls find_specialist, a specialist delivers, you pay only if it works. Failures are published too.",
   "license": "Apache-2.0",
   "homepage": "https://www.connexagents.com",
