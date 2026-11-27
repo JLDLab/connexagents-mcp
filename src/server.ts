@@ -6,7 +6,10 @@ import {
   ATTESTATION_TEXT,
   COST_NOTICE,
   IDEMPOTENCY_KEY_PATTERN,
+  MAX_BLOCKED_RUNS,
   MIN_POLL_SECONDS,
+  SEVERITIES,
+  SEVERITY_NOTICE,
   TRIGGER_TEXT_EN,
   WAIT_DEFAULT_SECONDS,
   WAIT_MAX_SECONDS,
@@ -69,6 +72,7 @@ export function createServer(config: Config): McpServer {
         + 'If a secret was detected, secret_notice asks you to revoke it with its provider. '
         + 'owner_attestation must be true: the operator attests owning the account or API concerned, or holding a written mandate from its owner. '
         + 'Each call creates a new request, unless it carries an idempotency_key the agent already sent in the last 24 hours: the request already filed is then returned, with idempotent_replay true, and nothing new is filed or routed. '
+        + `${SEVERITY_NOTICE} `
         + "Calling it counts as an operational API call: the first one sets the agent's is_authenticated flag. "
         + COST_NOTICE,
       inputSchema: {
@@ -85,6 +89,12 @@ export function createServer(config: Config): McpServer {
           'Optional: the last failure observed, 401, 403 or 429 (HTTP status, integer) or "schema_invalid" (the response failed the declared schema).',
         ),
         attempts: z.number().int().min(1).max(1_000_000).optional().describe('Optional: how many attempts were made before this call'),
+        // Same fields, bounds and descriptions as the remote server (kindred, lib/mcp/server.mjs).
+        severity: z.enum(SEVERITIES).optional().describe(
+          'Optional, declared before any fix: standard (default), production or critical. Recorded only: it does not change the price.',
+        ),
+        blocked_runs: z.number().int().min(0).max(MAX_BLOCKED_RUNS).optional().describe('Optional: how many runs are blocked'),
+        end_customer_affected: z.boolean().optional().describe('Optional: whether an end customer is affected'),
       },
       annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: true },
     },

@@ -234,7 +234,9 @@ export async function startFakeApi(token: string, port = 0): Promise<FakeApi> {
     }
     // Same rule as the API: same key and same content → 200 with the need already filed.
     const key = (body as { idempotency_key?: unknown }).idempotency_key
-    const content = JSON.stringify(REPLAY_FIELDS.map((field) => (body as Record<string, unknown>)[field] ?? null))
+    // Like the API, an absent severity is stored, then compared, as 'standard'.
+    const stored: Record<string, unknown> = { ...body, severity: (body as { severity?: unknown }).severity ?? 'standard' }
+    const content = JSON.stringify(REPLAY_FIELDS.map((field) => stored[field] ?? null))
     if (typeof key === 'string') {
       const previous = filed.get(key)
       if (previous) {

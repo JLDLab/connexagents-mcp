@@ -26,6 +26,13 @@ export const COST_NOTICE_FR =
   'Déposer un besoin est gratuit. Rien n’est facturé tant qu’un besoin est ouvert ou en attente. Vous n’êtes facturé que si la réparation est prouvée : 99 € HT si réparé, 0 € sinon, première réparation gratuite.'
 
 export const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_:.-]{8,128}$/
+
+// Declared severity, as the remote server defines it (kindred, lib/needs/severity.mjs):
+// recorded only, no effect on the price. The API stores 'standard' when it is absent.
+export const SEVERITIES = ['standard', 'production', 'critical'] as const
+export const MAX_BLOCKED_RUNS = 1_000_000
+export const SEVERITY_NOTICE =
+  'severity, blocked_runs and end_customer_affected are optional data declared before any fix: they are recorded only and have no effect on the price.'
 // Attempts for a need when no HTTP answer comes back: the same idempotency_key
 // is sent each time, so the API returns the need already filed instead of a new one.
 export const NEED_ATTEMPTS = 2
@@ -115,6 +122,9 @@ export interface NeedInput {
   idempotency_key?: string
   last_status?: 401 | 403 | 429 | 'schema_invalid'
   attempts?: number
+  severity?: typeof SEVERITIES[number]
+  blocked_runs?: number
+  end_customer_affected?: boolean
 }
 
 export async function findSpecialist(config: Config, need: NeedInput): Promise<ToolResult> {
